@@ -20,6 +20,34 @@
 
 using namespace AscendC;
 
+constexpr uint32_t ISAMIN_INVALID_INDEX = UINT32_MAX;
+
+// ReduceMin can propagate a NaN or select a padded infinity. Revisit only
+// exceptional reductions, excluding the padding and preserving first ties.
+__aicore__ inline bool IsaminValidMinimum(
+    const LocalTensor<float>& values, uint32_t count, float& minimum, uint32_t& index)
+{
+    if (minimum < FLT_MAX && index < count) {
+        return true;
+    }
+    index = ISAMIN_INVALID_INDEX;
+    for (uint32_t i = 0; i < count; ++i) {
+        const float value = values.GetValue(i);
+        if (value == value && (index == ISAMIN_INVALID_INDEX || value < minimum)) {
+            minimum = value;
+            index = i;
+        }
+    }
+    // Finish scalar reads before MTE2 reuses the input buffer.
+    SetFlag<HardEvent::S_MTE2>(0);
+    WaitFlag<HardEvent::S_MTE2>(0);
+    if (index == ISAMIN_INVALID_INDEX) {
+        index = 0;
+        return false;
+    }
+    return true;
+}
+
 constexpr uint32_t BYTENUM_PER_FLOAT32 = 4;
 constexpr uint32_t UB_BYTENUM_PER_BLOCK = 32;
 constexpr uint32_t ELEMENTS_PER_BLOCK = UB_BYTENUM_PER_BLOCK / BYTENUM_PER_FLOAT32;
@@ -94,10 +122,10 @@ protected:
             float tileMinVal = outLocal.GetValue(0);
             float idxFloat = outLocal.GetValue(1);
             uint32_t tileLocalIdx = *reinterpret_cast<uint32_t*>(&idxFloat);
+            const bool valid = IsaminValidMinimum(inLocal, localMaxDataCount, tileMinVal, tileLocalIdx);
             uint32_t tileGlobalIdx = localStartOffset + i * localMaxDataCount + tileLocalIdx;
 
-            if (!(tileMinVal != tileMinVal) &&
-                (!hasValue || tileMinVal < bestVal || (tileMinVal == bestVal && tileGlobalIdx < bestIdx))) {
+            if (valid && (!hasValue || tileMinVal < bestVal || (tileMinVal == bestVal && tileGlobalIdx < bestIdx))) {
                 bestVal = tileMinVal;
                 bestIdx = tileGlobalIdx;
                 hasValue = true;
@@ -144,10 +172,10 @@ protected:
         float tileMinVal = outLocal.GetValue(0);
         float idxFloat = outLocal.GetValue(1);
         uint32_t tileLocalIdx = *reinterpret_cast<uint32_t*>(&idxFloat);
+        const bool valid = IsaminValidMinimum(inLocal, remainNum, tileMinVal, tileLocalIdx);
         uint32_t tileGlobalIdx = startOffset + repeatTimes * maxDataCount + tileLocalIdx;
 
-        if (!(tileMinVal != tileMinVal) &&
-            (!hasValue_ || tileMinVal < bestVal_ || (tileMinVal == bestVal_ && tileGlobalIdx < bestIdx_))) {
+        if (valid && (!hasValue_ || tileMinVal < bestVal_ || (tileMinVal == bestVal_ && tileGlobalIdx < bestIdx_))) {
             bestVal_ = tileMinVal;
             bestIdx_ = tileGlobalIdx;
             hasValue_ = true;
@@ -184,7 +212,9 @@ __aicore__ inline void IsaminAIV::Process()
 
 __aicore__ inline void IsaminAIV::WriteWorkspace()
 {
-    WriteIndexReduceWorkspace(outBuf_.Get<float>(), wsGM, static_cast<uint32_t>(blockIdx), bestVal_, bestIdx_);
+    WriteIndexReduceWorkspace(
+        outBuf_.Get<float>(), wsGM, static_cast<uint32_t>(blockIdx), bestVal_,
+        hasValue_ ? bestIdx_ : ISAMIN_INVALID_INDEX);
 }
 
 class IsaminAIVSmall : public IsaminAIVBase {
@@ -240,9 +270,10 @@ __simt_callee__ __aicore__ inline void IsaminSimtTreeReduce(
         if (threadIdx.x < s && (threadIdx.x + s) < blockDim.x) {
             float otherVal = ubPartialVals[threadIdx.x + s];
             uint32_t otherIdx = ubPartialIdxs[threadIdx.x + s];
-            if (!(otherVal != otherVal) &&
-                (otherVal < ubPartialVals[threadIdx.x] ||
-                 (otherVal == ubPartialVals[threadIdx.x] && otherIdx < ubPartialIdxs[threadIdx.x]))) {
+            const uint32_t currentIdx = ubPartialIdxs[threadIdx.x];
+            const float currentVal = ubPartialVals[threadIdx.x];
+            const bool better = otherVal < currentVal || (otherVal == currentVal && otherIdx < currentIdx);
+            if (otherIdx != ISAMIN_INVALID_INDEX && (currentIdx == ISAMIN_INVALID_INDEX || better)) {
                 ubPartialVals[threadIdx.x] = otherVal;
                 ubPartialIdxs[threadIdx.x] = otherIdx;
             }
@@ -277,7 +308,7 @@ __simt_vf__ __aicore__ LAUNCH_BOUND(SIMT_MAX_THREAD_NUM) inline void IsaminSimtC
     }
 
     ubPartialVals[threadIdx.x] = bestVal;
-    ubPartialIdxs[threadIdx.x] = bestIdx;
+    ubPartialIdxs[threadIdx.x] = hasValue ? bestIdx : ISAMIN_INVALID_INDEX;
     asc_syncthreads();
 
     IsaminSimtTreeReduce(ubPartialVals, ubPartialIdxs);
@@ -353,7 +384,7 @@ extern "C" __global__ __aicore__ void isamin_reduce_kernel(GM_ADDR workSpace, GM
         float idxFloat = wsData.GetValue(i * 2 + 1);
         uint32_t idx = *reinterpret_cast<uint32_t*>(&idxFloat);
 
-        if (!(val != val) && (!hasValue || val < bestVal || (val == bestVal && idx < bestIdx))) {
+        if (idx != ISAMIN_INVALID_INDEX && (!hasValue || val < bestVal || (val == bestVal && idx < bestIdx))) {
             bestVal = val;
             bestIdx = idx;
             hasValue = true;

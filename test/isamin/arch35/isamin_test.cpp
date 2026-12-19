@@ -10,6 +10,7 @@
 
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <vector>
 
 #include "verify.h"
@@ -27,6 +28,24 @@ TEST_F(IsaminArch35Test, NullHandle)
     int result = 0;
     aclblasStatus_t ret = aclblasIsamin_npu(nullptr, 5, nullptr, 1, &result);
     EXPECT_EQ(ret, ACLBLAS_STATUS_NOT_INITIALIZED);
+}
+
+TEST_F(IsaminArch35Test, IgnoreEmptyPartitions)
+{
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    for (int stride : {1, 2}) {
+        for (int n : {7, 127, 8192}) {
+            std::vector<float> x((n - 1) * stride + 1, nan);
+            for (float value : {nan, 1.0f, std::numeric_limits<float>::max(), inf}) {
+                SCOPED_TRACE(::testing::Message() << "stride=" << stride << " n=" << n << " value=" << value);
+                x.back() = value;
+                int result = 0;
+                ASSERT_EQ(aclblasIsamin_npu(handle_, n, x.data(), stride, &result), ACLBLAS_STATUS_SUCCESS);
+                EXPECT_EQ(result, std::isnan(value) ? 1 : n);
+            }
+        }
+    }
 }
 
 INSTANTIATE_TEST_SUITE_P(
