@@ -924,6 +924,14 @@ aclblasStatus_t aclblasCsyrkEx(
     const void* A, aclDataType Atype, int lda, const aclblasComplex* beta, aclblasComplex* C, aclDataType Ctype,
     int ldc);
 
+/** Column-major complex symmetric rank-k update using a 3M product.
+ * A may be COMPLEX64 or packed complex-int8. OP_C is equivalent to OP_T.
+ */
+aclblasStatus_t aclblasCsyrk3mEx(
+    aclblasHandle_t handle, aclblasFillMode_t uplo, aclblasOperation_t trans, int n, int k, const aclblasComplex* alpha,
+    const void* A, aclDataType Atype, int lda, const aclblasComplex* beta, aclblasComplex* C, aclDataType Ctype,
+    int ldc);
+
 aclblasStatus_t aclblasCsymm(
     aclblasHandle_t handle, aclblasSideMode_t side, aclblasFillMode_t uplo, int m, int n, const aclblasComplex* alpha,
     const aclblasComplex* A, int lda, const aclblasComplex* B, int ldb, const aclblasComplex* beta, aclblasComplex* C,

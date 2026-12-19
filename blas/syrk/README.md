@@ -19,6 +19,7 @@ trans='T': C = alpha * A^T * A + beta * C
 |--------|---------|
 | aclblasSsyrk | 单精度对称秩-k更新 |
 | aclblasCsyrk | 单精度复数对称秩-k更新 |
+| aclblasCsyrk3mEx | 基于 3M 分解的单精度复数对称秩-k更新，支持 complex-int8 A |
 
 ## 算子执行接口
 
@@ -276,6 +277,54 @@ int main()
     return 0;
 }
 ```
+
+### aclblasCsyrk3mEx
+
+#### 产品支持情况
+
+- Ascend 950PR：支持（arch35 实现，CANN 9.1.0 及以上）
+- Atlas A2/A3 训练及推理系列产品：不支持
+
+#### 函数原型
+
+```cpp
+aclblasStatus_t aclblasCsyrk3mEx(
+    aclblasHandle_t handle,
+    aclblasFillMode_t uplo,
+    aclblasOperation_t trans,
+    int n, int k,
+    const aclblasComplex* alpha,
+    const void* A, aclDataType Atype, int lda,
+    const aclblasComplex* beta,
+    aclblasComplex* C, aclDataType Ctype, int ldc);
+```
+
+#### 参数说明
+
+| 参数名 | 输入/输出 | 参数类型 | 说明 |
+|--------|----------|---------|------|
+| handle | 输入 | aclblasHandle_t | ops-blas 上下文句柄，携带 stream |
+| uplo | 输入 | aclblasFillMode_t | `ACLBLAS_UPPER` 或 `ACLBLAS_LOWER`，仅更新指定三角 |
+| trans | 输入 | aclblasOperation_t | `ACLBLAS_OP_N`、`ACLBLAS_OP_T` 或 `ACLBLAS_OP_C`；对称语义下 OP_C 等价于 OP_T，不做共轭 |
+| n、k | 输入 | int | C 的阶数和秩-k 归约长度，均不小于 0 |
+| alpha、beta | 输入 | const aclblasComplex* | COMPLEX64 复数标量，可为 Host 或 Device 指针 |
+| A | 输入 | const void* | COMPLEX64 或 complex-int8 设备矩阵 |
+| Atype | 输入 | aclDataType | `ACL_COMPLEX64` 或 `ACL_INT8` |
+| lda | 输入 | int | trans=N 时不小于 max(1,n)，否则不小于 max(1,k) |
+| C | 输入/输出 | aclblasComplex* | COMPLEX64 对称矩阵，原地更新指定三角 |
+| Ctype | 输入 | aclDataType | 仅支持 `ACL_COMPLEX64` |
+| ldc | 输入 | int | 不小于 max(1,n) |
+
+`ACL_INT8` 按 complex-int8 解释，每个复元素为 `(int8 real, int8 imag)` 交错 2 Byte。
+
+#### 约束说明
+
+- 只读写 `uplo` 指定三角；对称语义为 `C=C^T`，对角虚部保留。
+- `trans=N` 时计算 `A*A^T`；`trans=T/C` 时计算 `A^T*A`，OP_C 不共轭。
+- n=0 为 no-op；k=0 或 alpha=0 且 beta=1 时快速返回，否则只执行指定三角的 `C=beta*C`。
+- beta=0 时不读取旧 C。
+- 三次实数矩阵乘使用 3M 公式 `P0=Ar*Ar^T`、`P1=Ai*Ai^T`、`P2=(Ar+Ai)(Ar+Ai)^T`，并在同一次 3M GEMM kernel launch 中完成。
+- A 与 C 由调用方描述为列主序带前导维布局；接口不解释任意 stride 或广播。
 
 ### aclblasCsyrk
 

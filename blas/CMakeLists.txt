@@ -153,6 +153,15 @@ if(DEFINED TEST_NAMES AND NOT "${TEST_NAMES}" STREQUAL "")
         if("csyrk_ex" IN_LIST TEST_NAMES AND _src_file MATCHES "/syrk/arch35/csyrk_(host|kernel|cube_kernel|direct_kernel)[.]cpp$")
             set(_keep_src TRUE)
         endif()
+        # csyrk3m_ex keeps the compensated csyrk numerical fallback.
+        if("csyrk3m_ex" IN_LIST TEST_NAMES AND _src_file MATCHES "/syrk/arch35/csyrk_")
+            set(_keep_src TRUE)
+        endif()
+        # csyrk3m_ex reuses the shared complex 3M GEMM backend.
+        if("csyrk3m_ex" IN_LIST TEST_NAMES AND
+           _src_file MATCHES "/gemm/arch35/(cgemm_host|cgemm_kernel|cgemm_compute_kernel|cgemm_epilogue_kernel|cgemm3m_rounding_kernel)[.]cpp$")
+            set(_keep_src TRUE)
+        endif()
         # arch22 的 cgemm host 通过子句柄把四个实数乘积交给 arch22 aclblasSgemmEx
         # （定义于 blas/gemm_ex/arch22/），单算子构建时须保留该后端源文件。
         if("cgemm" IN_LIST TEST_NAMES AND _src_file MATCHES "/gemm_ex/arch22/")
