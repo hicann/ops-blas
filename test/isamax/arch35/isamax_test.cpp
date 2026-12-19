@@ -10,6 +10,7 @@
 
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <vector>
 
 #include "verify.h"
@@ -27,6 +28,42 @@ TEST_F(IsamaxArch35Test, NullHandle)
     int result = 0;
     aclblasStatus_t ret = aclblasIsamax_npu(nullptr, 5, nullptr, 1, &result);
     EXPECT_EQ(ret, ACLBLAS_STATUS_NOT_INITIALIZED);
+}
+
+TEST_F(IsamaxArch35Test, NaNDoesNotHideMaximumInSameTile)
+{
+    for (int n : {127, 8192, 4194304}) {
+        SCOPED_TRACE(n);
+        std::vector<float> input(n, 1.0f);
+        input[n - 2] = std::numeric_limits<float>::quiet_NaN();
+        input.back() = -2.0f;
+        int expected = 0;
+        int actual = 0;
+        ASSERT_EQ(aclblasIsamax_cpu(handle_, n, input.data(), 1, &expected), ACLBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(expected, n);
+        ASSERT_EQ(aclblasIsamax_npu(handle_, n, input.data(), 1, &actual), ACLBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(actual, expected);
+
+        input[n - 3] = 2.0f;
+        ASSERT_EQ(aclblasIsamax_npu(handle_, n, input.data(), 1, &actual), ACLBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(actual, n - 2);
+    }
+}
+
+TEST_F(IsamaxArch35Test, RecoverFirstFullTileWithNaN)
+{
+    constexpr int length = 4194304;
+    std::vector<float> input(length, 1.0f);
+    // Keep lane zero finite and put the NaN and winners inside the first full tile.
+    input[7] = std::numeric_limits<float>::quiet_NaN();
+    input[8] = -5.0f;
+    int result = 0;
+    ASSERT_EQ(aclblasIsamax_npu(handle_, length, input.data(), 1, &result), ACLBLAS_STATUS_SUCCESS);
+    EXPECT_EQ(result, 9);
+
+    input[9] = 5.0f;
+    ASSERT_EQ(aclblasIsamax_npu(handle_, length, input.data(), 1, &result), ACLBLAS_STATUS_SUCCESS);
+    EXPECT_EQ(result, 9);
 }
 
 INSTANTIATE_TEST_SUITE_P(

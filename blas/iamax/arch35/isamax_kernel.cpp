@@ -25,6 +25,26 @@ constexpr uint32_t ELEMENTS_PER_BLOCK = UB_BYTENUM_PER_BLOCK / BYTENUM_PER_FLOAT
 constexpr uint32_t REDUCE_REPEAT_BYTES = 256;
 constexpr uint32_t ELEMENTS_PER_REPEAT = REDUCE_REPEAT_BYTES / BYTENUM_PER_FLOAT32;
 
+// A NaN from ReduceMax does not mean all lanes are NaN. Recover the first
+// maximum from the absolute values still in UB, without reading tail padding.
+__aicore__ inline void RecoverIsamaxTile(
+    const LocalTensor<float>& values, uint32_t count, float& maximum, uint32_t& index)
+{
+    if (maximum == maximum) {
+        return;
+    }
+    index = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const float value = values.GetValue(i);
+        if (value == value && (maximum != maximum || value > maximum)) {
+            maximum = value;
+            index = i;
+        }
+    }
+    SetFlag<HardEvent::S_MTE2>(0);
+    WaitFlag<HardEvent::S_MTE2>(0);
+}
+
 class IsamaxAIVBase {
 protected:
     TPipe* pipe_;
@@ -93,6 +113,7 @@ protected:
             float tileMaxVal = outLocal.GetValue(0);
             float idxFloat = outLocal.GetValue(1);
             uint32_t tileLocalIdx = *reinterpret_cast<uint32_t*>(&idxFloat);
+            RecoverIsamaxTile(inLocal, localMaxDataCount, tileMaxVal, tileLocalIdx);
             uint32_t tileGlobalIdx = localStartOffset + i * localMaxDataCount + tileLocalIdx;
 
             if (!(tileMaxVal != tileMaxVal) &&
@@ -143,6 +164,7 @@ protected:
         float tileMaxVal = outLocal.GetValue(0);
         float idxFloat = outLocal.GetValue(1);
         uint32_t tileLocalIdx = *reinterpret_cast<uint32_t*>(&idxFloat);
+        RecoverIsamaxTile(inLocal, remainNum, tileMaxVal, tileLocalIdx);
         uint32_t tileGlobalIdx = startOffset + repeatTimes * maxDataCount + tileLocalIdx;
 
         if (!(tileMaxVal != tileMaxVal) &&
