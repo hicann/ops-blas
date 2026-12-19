@@ -67,14 +67,24 @@ def gen_triangular_matrix(k_dim, uplo, diag):
     return matrix_a
 
 
+def parse_mode_argument(args, index, name):
+    value = int(args[index]) if len(args) > index else 0
+    if value not in (0, 1):
+        raise ValueError(f"{name} must be 0 or 1, got {value}")
+    return value
+
+
 def main():
     m = int(sys.argv[1]) if len(sys.argv) > 1 else 16
     n = int(sys.argv[2]) if len(sys.argv) > 2 else 16
     batch_count = int(sys.argv[3]) if len(sys.argv) > 3 else 1
-    side = int(sys.argv[4]) if len(sys.argv) > 4 else 0
-    uplo = int(sys.argv[5]) if len(sys.argv) > 5 else 0
-    transa = int(sys.argv[6]) if len(sys.argv) > 6 else 0
-    diag = int(sys.argv[7]) if len(sys.argv) > 7 else 0
+    try:
+        side = parse_mode_argument(sys.argv, 4, "side")
+        uplo = parse_mode_argument(sys.argv, 5, "uplo")
+        transa = parse_mode_argument(sys.argv, 6, "transa")
+        diag = parse_mode_argument(sys.argv, 7, "diag")
+    except ValueError as error:
+        return str(error)
     alpha = float(sys.argv[8]) if len(sys.argv) > 8 else 1.0
 
     np.random.seed(2026)
@@ -97,6 +107,8 @@ def main():
     logging.info(f"Generated {batch_count} batches: m={m}, n={n}, k_dim={k_dim}")
     logging.info(f"  side={side}, uplo={uplo}, transa={transa}, diag={diag}, alpha={alpha}")
 
+    return 0
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
