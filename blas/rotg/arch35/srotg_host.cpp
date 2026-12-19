@@ -64,22 +64,24 @@ static void SrotgCpuCompute(float* a, float* b, float* c, float* s)
     float absB = sb >= 0.0f ? sb : -sb;
 
     float roe = (absA > absB) ? sa : sb;
-    float scale = absA + absB;
 
     float r;
     float z;
     float sc;
     float ss;
 
-    if (scale == 0.0f) {
+    if (absA == 0.0f && absB == 0.0f) {
         sc = 1.0f;
         ss = 0.0f;
         r = 0.0f;
         z = 0.0f;
     } else {
-        r = (roe >= 0.0f ? 1.0f : -1.0f) * hypotf(sa, sb);
-        sc = sa / r;
-        ss = sb / r;
+        // A finite pair can have an unrepresentable or subnormal FP32 norm.
+        // Round only the returned values, not the divisor used for the rotation.
+        const double norm = (roe >= 0.0f ? 1.0 : -1.0) * std::hypot(static_cast<double>(sa), static_cast<double>(sb));
+        r = static_cast<float>(norm);
+        sc = static_cast<float>(sa / norm);
+        ss = static_cast<float>(sb / norm);
         z = 1.0f;
         if (absA > absB) {
             z = ss;
@@ -129,27 +131,37 @@ aclblasStatus_t aclblasSrotg(aclblasHandle_t handle, float* a, float* b, float* 
     // 比对 b/c/s，一旦发现不同侧立即报错返回（fail-fast），不再查询后续指针。
     bool aDev = false;
     status = SrotgCheckPtrLocation(a, &aDev);
-    if (status != ACLBLAS_STATUS_SUCCESS) return status;
+    if (status != ACLBLAS_STATUS_SUCCESS) {
+        return status;
+    }
 
     const char* aSide = aDev ? "dev" : "host";
     auto expectSameSide = [&](void* ptr, const char* name) -> aclblasStatus_t {
         bool dev = false;
         aclblasStatus_t st = SrotgCheckPtrLocation(ptr, &dev);
-        if (st != ACLBLAS_STATUS_SUCCESS) return st;
+        if (st != ACLBLAS_STATUS_SUCCESS) {
+            return st;
+        }
         if (dev != aDev) {
-            OP_LOGE("aclblasSrotg",
-                    "mixed host/device pointers not supported (a=%s, %s=%s)",
-                    aSide, name, dev ? "dev" : "host");
+            OP_LOGE(
+                "aclblasSrotg", "mixed host/device pointers not supported (a=%s, %s=%s)", aSide, name,
+                dev ? "dev" : "host");
             return ACLBLAS_STATUS_INVALID_VALUE;
         }
         return ACLBLAS_STATUS_SUCCESS;
     };
     status = expectSameSide(b, "b");
-    if (status != ACLBLAS_STATUS_SUCCESS) return status;
+    if (status != ACLBLAS_STATUS_SUCCESS) {
+        return status;
+    }
     status = expectSameSide(c, "c");
-    if (status != ACLBLAS_STATUS_SUCCESS) return status;
+    if (status != ACLBLAS_STATUS_SUCCESS) {
+        return status;
+    }
     status = expectSameSide(s, "s");
-    if (status != ACLBLAS_STATUS_SUCCESS) return status;
+    if (status != ACLBLAS_STATUS_SUCCESS) {
+        return status;
+    }
 
     // 四个指针同侧：全 host 走 CPU 计算，全 device 走 kernel
     if (!aDev) {
@@ -160,10 +172,7 @@ aclblasStatus_t aclblasSrotg(aclblasHandle_t handle, float* a, float* b, float* 
     auto* h = handle;
     OP_LOGI("aclblasSrotg", "launching kernel: blocks=1");
     srotg_kernel_do(
-        reinterpret_cast<uint8_t*>(a),
-        reinterpret_cast<uint8_t*>(b),
-        reinterpret_cast<uint8_t*>(c),
-        reinterpret_cast<uint8_t*>(s),
-        h->stream);
+        reinterpret_cast<uint8_t*>(a), reinterpret_cast<uint8_t*>(b), reinterpret_cast<uint8_t*>(c),
+        reinterpret_cast<uint8_t*>(s), h->stream);
     return ACLBLAS_STATUS_SUCCESS;
 }

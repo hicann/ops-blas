@@ -8,7 +8,9 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -83,18 +85,57 @@ TEST_F(SrotgArch35Test, MixedHostDevicePointers)
     void* aDev = nullptr;
     ASSERT_EQ(aclrtMalloc(&aDev, sizeof(float), ACL_MEM_MALLOC_HUGE_FIRST), ACL_SUCCESS);
 
-    aclblasStatus_t ret = aclblasSrotg(
-        SrotgArch35Test::handle_, static_cast<float*>(aDev), &bHost, &cHost, &sHost);
+    aclblasStatus_t ret = aclblasSrotg(SrotgArch35Test::handle_, static_cast<float*>(aDev), &bHost, &cHost, &sHost);
     EXPECT_EQ(ret, ACLBLAS_STATUS_INVALID_VALUE);
 
-    if (aDev) aclrtFree(aDev);
+    if (aDev) {
+        aclrtFree(aDev);
+    }
+}
+
+TEST_F(SrotgArch35Test, FiniteRotationAtRangeLimits)
+{
+    constexpr float maxValue = std::numeric_limits<float>::max();
+    constexpr float minValue = std::numeric_limits<float>::denorm_min();
+    constexpr float tolerance = 1.0e-6f;
+    const float invSqrtTwo = std::sqrt(0.5f);
+    for (bool device : {false, true}) {
+        for (float value : {maxValue, minValue}) {
+            SCOPED_TRACE(::testing::Message() << "device=" << device << " value=" << value);
+            float a = -value;
+            float b = value;
+            float c = 0.0f;
+            float s = 0.0f;
+            auto status = device ? aclblasSrotg_npu(handle_, &a, &b, &c, &s) : aclblasSrotg(handle_, &a, &b, &c, &s);
+            ASSERT_EQ(status, ACLBLAS_STATUS_SUCCESS);
+            const float expectedNorm = std::isnormal(value) ? std::numeric_limits<float>::infinity() : minValue;
+            EXPECT_EQ(a, expectedNorm);
+            EXPECT_NEAR(b, -std::sqrt(2.0f), tolerance);
+            EXPECT_NEAR(c, -invSqrtTwo, tolerance);
+            EXPECT_NEAR(s, invSqrtTwo, tolerance);
+            EXPECT_NEAR(c * c + s * s, 1.0f, tolerance);
+        }
+    }
+}
+
+TEST_F(SrotgArch35Test, SubnormalCosinePreservesRecoveryParameter)
+{
+    const float tiny = std::numeric_limits<float>::denorm_min();
+    float a = -tiny;
+    float b = 1.0f;
+    float c = 0.0f;
+    float s = 0.0f;
+    ASSERT_EQ(aclblasSrotg_npu(handle_, &a, &b, &c, &s), ACLBLAS_STATUS_SUCCESS);
+    EXPECT_EQ(a, 1.0f);
+    EXPECT_EQ(b, -std::numeric_limits<float>::infinity());
+    EXPECT_EQ(c, -tiny);
+    EXPECT_EQ(s, 1.0f);
 }
 
 // ── CSV 驱动功能测试 ──
 
 INSTANTIATE_TEST_SUITE_P(
-    Srotg, SrotgArch35Test,
-    ::testing::ValuesIn(GetCasesFromCsv<SrotgParam>(ReplaceFileExtension2Csv(__FILE__))),
+    Srotg, SrotgArch35Test, ::testing::ValuesIn(GetCasesFromCsv<SrotgParam>(ReplaceFileExtension2Csv(__FILE__))),
     PrintCaseInfoString<SrotgParam>);
 
 // CSV-driven: all-device path (via NPU wrapper)
@@ -109,13 +150,13 @@ TEST_P(SrotgArch35Test, CsvDrivenDevice)
     float sHost = 0.0f;
 
     // Step 2: NPU 执行（wrapper 内部走 device 指针路径）
-    aclblasStatus_t ret = aclblasSrotg_npu(
-        SrotgArch35Test::handle_, &aHost, &bHost, &cHost, &sHost);
+    aclblasStatus_t ret = aclblasSrotg_npu(SrotgArch35Test::handle_, &aHost, &bHost, &cHost, &sHost);
 
     // Step 3: 检查返回码
     EXPECT_EQ(static_cast<int>(ret), static_cast<int>(p.expectResult));
-    if (p.expectResult != ACLBLAS_STATUS_SUCCESS)
+    if (p.expectResult != ACLBLAS_STATUS_SUCCESS) {
         return;
+    }
 
     // Step 4: 计算 CPU golden
     float goldenA = p.a;
@@ -136,10 +177,10 @@ TEST_P(SrotgArch35Test, CsvDrivenHost)
 {
     const auto& p = GetParam();
 
-    float *a = nullptr;
-    float *b = nullptr;
-    float *c = nullptr;
-    float *s = nullptr;
+    float* a = nullptr;
+    float* b = nullptr;
+    float* c = nullptr;
+    float* s = nullptr;
     ASSERT_EQ(aclrtMallocHost(reinterpret_cast<void**>(&a), sizeof(float)), ACL_SUCCESS);
     ASSERT_EQ(aclrtMallocHost(reinterpret_cast<void**>(&b), sizeof(float)), ACL_SUCCESS);
     ASSERT_EQ(aclrtMallocHost(reinterpret_cast<void**>(&c), sizeof(float)), ACL_SUCCESS);
@@ -153,8 +194,8 @@ TEST_P(SrotgArch35Test, CsvDrivenHost)
     float goldenB = p.b;
     float goldenC = 0.0f;
     float goldenS = 0.0f;
-    EXPECT_EQ(aclblasSrotg_cpu(SrotgArch35Test::handle_, &goldenA, &goldenB, &goldenC, &goldenS),
-              ACLBLAS_STATUS_SUCCESS);
+    EXPECT_EQ(
+        aclblasSrotg_cpu(SrotgArch35Test::handle_, &goldenA, &goldenB, &goldenC, &goldenS), ACLBLAS_STATUS_SUCCESS);
 
     aclblasStatus_t ret = aclblasSrotg(SrotgArch35Test::handle_, a, b, c, s);
     EXPECT_EQ(static_cast<int>(ret), static_cast<int>(p.expectResult));
@@ -166,8 +207,16 @@ TEST_P(SrotgArch35Test, CsvDrivenHost)
         VerifySrotgResult(*s, goldenS, p.caseName + "_s");
     }
 
-    if (a) aclrtFreeHost(a);
-    if (b) aclrtFreeHost(b);
-    if (c) aclrtFreeHost(c);
-    if (s) aclrtFreeHost(s);
+    if (a) {
+        aclrtFreeHost(a);
+    }
+    if (b) {
+        aclrtFreeHost(b);
+    }
+    if (c) {
+        aclrtFreeHost(c);
+    }
+    if (s) {
+        aclrtFreeHost(s);
+    }
 }
