@@ -71,12 +71,12 @@ aclblasStatus_t aclblasSgbmv(
 | n | 输入 | int | 矩阵 A 的列数，n ≥ 0；n=0 时为合法 no-op，Host 内存 |
 | kl | 输入 | int | A 的下带宽（主对角线以下的非零对角线数），kl ≥ 0；实现加严：m>0 时 kl < m（见约束说明，与 cuBLAS 的已知行为差异），Host 内存 |
 | ku | 输入 | int | A 的上带宽（主对角线以上的非零对角线数），ku ≥ 0；实现加严：n>0 时 ku < n，Host 内存 |
-| alpha | 输入 | const float*（FP32） | 标量乘数，Host 内存；不可为 nullptr（即使 alpha=0）；alpha=0 时 arch22 不引用 A/x，arch35 仍访问 A/x，见约束说明 |
+| alpha | 输入 | const float*（FP32） | 标量乘数，Host 内存；亦支持 Device 内存（issue #1897：Device 标量经 handle stream 读回解析，引入一次同步）；不可为 nullptr（即使 alpha=0）；alpha=0 时 arch22 不引用 A/x，arch35 仍访问 A/x，见约束说明 |
 | A | 输入 | const float*（FP32） | 带状矩阵，维度为 lda×n（存带状部分），列主序，Device 内存，只读；带外槽位不引用。m、n 均大于 0 且 alpha 非零时必须非空；alpha 为 0 时 arch22 不引用 A，arch35 仍要求 A 非空且 kernel 会读取带内元素 |
 | lda | 输入 | int | 带状矩阵 A 的存储行数（前导维度），lda ≥ kl+ku+1，Host 内存 |
 | x | 输入 | const float*（FP32） | 输入向量，Device 内存，只读；逻辑长度 trans=N 时为 n、trans=T/C 时为 m，物理长度 ≥ 1+(len-1)\|incx\|。m、n 均大于 0 且 alpha 非零时必须非空；alpha 为 0 时 arch22 不引用 x，arch35 仍要求 x 非空且 kernel 会读取相应元素 |
 | incx | 输入 | int | x 中连续元素之间的步长，incx ≠ 0（可正可负，负值时 x 反向存储），Host 内存 |
-| beta | 输入 | const float*（FP32） | 标量乘数，Host 内存；不可为 nullptr；beta=0 时 y 不必是有效输入（结果 y 被覆写） |
+| beta | 输入 | const float*（FP32） | 标量乘数，Host 内存；亦支持 Device 内存（issue #1897：Device 标量经 handle stream 读回解析，引入一次同步）；不可为 nullptr；beta=0 时 y 不必是有效输入（结果 y 被覆写） |
 | y | 输入/输出 | float*（FP32） | 输出向量（读入旧值、原地覆写新值），Device 内存；逻辑长度 trans=N 时为 m、trans=T/C 时为 n，物理长度 ≥ 1+(len-1)\|incy\| |
 | incy | 输入 | int | y 中连续元素之间的步长，incy ≠ 0（可正可负，负值时 y 反向存储），Host 内存 |
 
@@ -86,7 +86,7 @@ aclblasStatus_t aclblasSgbmv(
 - m ≥ 0、n ≥ 0、kl ≥ 0、ku ≥ 0；**lda ≥ kl+ku+1**（Netlib `sgbmv` / cuBLAS `cublasSgbmv` 一致口径）。
 - **与 cuBLAS 的已知行为差异（保守兼容披露）**：m>0 时要求 kl<m、n>0 时要求 ku<n，违反返回 `ACLBLAS_STATUS_INVALID_VALUE`；cuBLAS/Netlib 对 kl≥m/ku≥n 的退化带状输入照常计算。该校验为本实现的保守加严，与 cuBLAS/Netlib 存在已知行为差异。
 - incx ≠ 0、incy ≠ 0，支持负步长（x/y 可为反向向量，Netlib 语义反向遍历）。
-- alpha、beta 不可为 nullptr（即使取值为 0 也须传有效 Host 指针）。
+- alpha、beta 不可为 nullptr（即使取值为 0 也须传有效指针）；可为 Host 或 Device 内存指针（issue #1897：Host 指针直接解引用，Device 指针经 handle stream 异步读回并同步后使用，两种架构口径一致；m == 0 或 n == 0 的 no-op 仍不触碰标量指针）。
 - m=0 或 n=0 为合法 no-op，不引用 A、x、y，此时三者允许为 nullptr；零维参数校验顺序随架构而异：arch22 在 quick return 前检查 trans（非法返回 INVALID_ENUM）、m/n/kl/ku、lda、incx/incy 及 alpha/beta 非空；arch35 在检查 handle 与 m/n 非负后立即返回成功，不检查其余参数。
 - **alpha=0 特例**：arch22 不读取 A/x，允许 A/x 为 nullptr；beta=1 时 Host quick return，y 逐位不变。arch35 仍要求 A/x 非空，kernel 在应用 alpha 前会读取带内 A 与对应 x 元素；beta=1 时也会下发 kernel，数学结果为原 y，但不保证逐位不变。跨产品调用应始终传入有效的 A/x 指针。
 - beta=0 时 y 的旧值不被读取（可用 NaN 初始化 y），两种实现均将结果写为 alpha 项；alpha=0 时该项为 0。

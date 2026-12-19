@@ -10,21 +10,27 @@
 
 #include <vector>
 
+#include "GbmvArch35Test.h"
 #include "verify.h"
 #include "blas_test.h"
 #include "csv_loader.h"
+#include "device.h"
+#include "SgbmvDeviceScalarsTest.h"
 #include "sgbmv_param.h"
 #include "sgbmv_golden.h"
 #include "sgbmv_npu_wrapper.h"
 
-class GbmvArch35Test : public BlasTest<GbmvParam> { };
+// issue #1897：alpha/beta 位于 Device 内存时经 handle stream 读回解析，
+// 计算结果与 Host 标量路径一致（与 cgbmv 的 #1810 口径对齐）。
+// 用例逻辑在共享头 SgbmvDeviceScalarsTest.h，两 arch 测试二进制各自编译执行。
+TEST_F(GbmvArch35Test, DeviceScalarsMatchReference) { SgbmvDeviceScalarsTest::Run(handle_); }
 
 INSTANTIATE_TEST_SUITE_P(
-    Gbmv, GbmvArch35Test,
-    ::testing::ValuesIn(GetCasesFromCsv<GbmvParam>(ReplaceFileExtension2Csv(__FILE__))),
+    Gbmv, GbmvArch35Test, ::testing::ValuesIn(GetCasesFromCsv<GbmvParam>(ReplaceFileExtension2Csv(__FILE__))),
     PrintCaseInfoString<GbmvParam>);
 
-TEST_P(GbmvArch35Test, CsvDriven) {
+TEST_P(GbmvArch35Test, CsvDriven)
+{
     const auto& p = GetParam();
 
     const bool isTransN = (p.trans == ACLBLAS_OP_N);
@@ -38,10 +44,8 @@ TEST_P(GbmvArch35Test, CsvDriven) {
     std::vector<float> golden = y;
 
     aclblasStatus_t ret = aclblasSgbmv_npu(
-        GbmvArch35Test::handle_, p.trans, p.m, p.n, p.kl, p.ku,
-        &p.alpha, a.data(), p.lda,
-        x.data(), p.incx,
-        &p.beta, result.data(), p.incy);
+        GbmvArch35Test::handle_, p.trans, p.m, p.n, p.kl, p.ku, &p.alpha, a.data(), p.lda, x.data(), p.incx, &p.beta,
+        result.data(), p.incy);
 
     if (p.expectResult != ACLBLAS_STATUS_SUCCESS) {
         EXPECT_EQ(static_cast<int>(ret), static_cast<int>(p.expectResult));
@@ -50,16 +54,13 @@ TEST_P(GbmvArch35Test, CsvDriven) {
     ASSERT_EQ(ret, ACLBLAS_STATUS_SUCCESS);
 
     aclblasSgbmv_cpu(
-        GbmvArch35Test::handle_, p.trans, p.m, p.n, p.kl, p.ku,
-        &p.alpha, a.data(), p.lda,
-        x.data(), p.incx,
-        &p.beta, golden.data(), p.incy);
+        GbmvArch35Test::handle_, p.trans, p.m, p.n, p.kl, p.ku, &p.alpha, a.data(), p.lda, x.data(), p.incx, &p.beta,
+        golden.data(), p.incy);
 
-    const float* outPtr  = (p.incy < 0 && yCount > 0) ? result.data() + (yCount - 1) * (-p.incy) : result.data();
+    const float* outPtr = (p.incy < 0 && yCount > 0) ? result.data() + (yCount - 1) * (-p.incy) : result.data();
     const float* goldPtr = (p.incy < 0 && yCount > 0) ? golden.data() + (yCount - 1) * (-p.incy) : golden.data();
 
     VerifyConfig cfg;
     applyMixedTolerance(cfg, ACL_FLOAT, goldPtr, static_cast<size_t>(yCount));
-    EXPECT_TRUE(Verifier::verifyVector(outPtr, goldPtr,
-        static_cast<size_t>(yCount), p.incy, cfg, p.caseName));
+    EXPECT_TRUE(Verifier::verifyVector(outPtr, goldPtr, static_cast<size_t>(yCount), p.incy, cfg, p.caseName));
 }

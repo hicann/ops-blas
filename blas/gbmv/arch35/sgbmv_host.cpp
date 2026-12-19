@@ -101,6 +101,17 @@ aclblasStatus_t aclblasSgbmv(
         return st;
     }
 
+    // issue #1897: alpha/beta 也可能位于 Device 内存（与同族 cgbmv 的 #1810 口径一致）。
+    // 经共享 helper 在任何解引用前解析：Host 指针直接解引用（行为不变），Device 指针经
+    // handle stream 异步读回 + 同步，后续 tiling 统一消费解析出的 host 值。
+    float alphaHost = 0.0f;
+    float betaHost = 0.0f;
+    const aclblasStatus_t scalarStatus =
+        ResolveAlphaBetaHost(h->stream, "aclblasSgbmv", alpha, beta, alphaHost, betaHost);
+    if (scalarStatus != ACLBLAS_STATUS_SUCCESS) {
+        return scalarStatus;
+    }
+
     uint32_t aivCoreNum = GetAivCoreCount();
     if (aivCoreNum == 0) {
         OP_LOGE("aclblasSgbmv", "GetAivCoreCount failed");
@@ -109,7 +120,8 @@ aclblasStatus_t aclblasSgbmv(
     bool isTransT = (trans != ACLBLAS_OP_N);
     uint32_t outDim = isTransT ? static_cast<uint32_t>(n) : static_cast<uint32_t>(m);
     uint32_t useNumBlocks = std::min(CeilDiv<uint32_t>(outDim, SIMT_MIN_THREAD_NUM), aivCoreNum);
-    SgbmvTilingData tiling = CalSgbmvTilingData(useNumBlocks, m, n, kl, ku, lda, trans, *alpha, *beta, incx, incy);
+    SgbmvTilingData tiling =
+        CalSgbmvTilingData(useNumBlocks, m, n, kl, ku, lda, trans, alphaHost, betaHost, incx, incy);
 
     OP_LOGD(
         "aclblasSgbmv", "tiling: m=%u n=%u kl=%u ku=%u lda=%u trans=%u numBlocks=%u numThreads=%u", tiling.m, tiling.n,

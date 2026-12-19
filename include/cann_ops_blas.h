@@ -579,6 +579,15 @@ aclblasStatus_t aclblasCtrmv(
     aclblasHandle_t handle, aclblasFillMode_t uplo, aclblasOperation_t trans, aclblasDiagType_t diag, int n,
     const aclblasComplex* A, int lda, aclblasComplex* x, int incx);
 
+/**
+ * Sgbmv computes y = alpha * op(A) * x + beta * y for a general banded matrix.
+ * A, x, and y are Device pointers; alpha and beta may be Host or Device
+ * pointers on both architectures (issue #1897). Device scalars are resolved
+ * through a readback over the handle stream before any dereference, so a
+ * Device scalar adds one stream synchronization; Host scalars behave exactly
+ * as before. For m == 0 or n == 0 the call is a legal no-op that returns
+ * success without inspecting the remaining arguments.
+ */
 aclblasStatus_t aclblasSgbmv(
     aclblasHandle_t handle, aclblasOperation_t trans, int m, int n, int kl, int ku, const float* alpha, const float* A,
     int lda, const float* x, int incx, const float* beta, float* y, int incy);

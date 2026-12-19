@@ -13,6 +13,7 @@
 #include "verify.h"
 #include "blas_test.h"
 #include "csv_loader.h"
+#include "SgbmvDeviceScalarsTest.h"
 #include "sgbmv_param.h"
 #include "sgbmv_golden.h"
 #include "sgbmv_npu_wrapper.h"
@@ -30,6 +31,11 @@ TEST_F(SgbmvTest, NullHandleReturnsStatusHandleIsNullptr)
         nullptr, ACLBLAS_OP_N, 4, 4, 1, 1, &alpha, aBuf.data(), 3, xBuf.data(), 1, &beta, yBuf.data(), 1);
     EXPECT_EQ(ret, ACLBLAS_STATUS_HANDLE_IS_NULLPTR);
 }
+
+// issue #1897：alpha/beta 位于 Device 内存时经 handle stream 读回解析，
+// 计算结果与 Host 标量路径一致（与 cgbmv 的 #1810 口径对齐）。
+// 用例逻辑在共享头 SgbmvDeviceScalarsTest.h，两 arch 测试二进制各自编译执行。
+TEST_F(SgbmvTest, DeviceScalarsMatchReference) { SgbmvDeviceScalarsTest::Run(handle_); }
 
 INSTANTIATE_TEST_SUITE_P(
     Gbmv, SgbmvTest, ::testing::ValuesIn(GetCasesFromCsv<GbmvParam>(ReplaceFileExtension2Csv(__FILE__))),
