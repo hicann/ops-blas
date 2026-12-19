@@ -61,7 +61,12 @@ fi
 failed=0
 checked=0
 
+first_line=true
 while IFS= read -r filepath || [ -n "$filepath" ]; do
+    if [ "$first_line" = true ]; then
+        filepath=${filepath#$'\xef\xbb\xbf'}
+        first_line=false
+    fi
     filepath=${filepath%$'\r'}
     # 跳过空行
     [ -z "$filepath" ] && continue
