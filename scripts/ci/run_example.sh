@@ -39,6 +39,10 @@ fi
 cd "${ROOT_PATH}" || exit 1
 soc_version=$2
 
+# Only CSV deltas from this invocation may narrow the run. The full-run
+# branches do not build a new filter and would otherwise inherit a stale one.
+unset BLAS_TEST_CASES
+
 # all 参数：手动执行时运行全仓全量用例（issue #457）
 # RUN_FLAGS 支持的值（本脚本消费，不会透传给 build.sh）：
 #   --no-smoke  关闭冒烟抽样，执行真正全量用例
