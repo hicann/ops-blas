@@ -14,6 +14,7 @@
  */
 
 #include "csyrkx_direct_pack_t.h"
+#include "csyrkx_kernel.h"
 
 using namespace AscendC;
 using namespace csyrkx_arch22;
@@ -24,11 +25,7 @@ constexpr uint16_t DF_ACK_FLAG_BASE = 8U;        // flags 8, 9, 10, 11 (AIV -> A
 constexpr uint16_t DF_P0_AIV_BARRIER_FLAG = 12U; // mode 0: all-AIV Phase 0 barrier
 constexpr uint16_t DF_P0_READY_FLAG = 13U;       // mode 2: AIV -> AIC Phase 0 ready
 
-enum class DirectPackKind : uint8_t {
-    OP_N = 0U,
-    OP_T_FAST = 1U,
-    OP_T_5HD = 2U
-};
+enum class DirectPackKind : uint8_t { OP_N = 0U, OP_T_FAST = 1U, OP_T_5HD = 2U };
 
 struct DirectTileGeom {
     uint32_t colBase;
@@ -66,8 +63,7 @@ struct DirectCombineTransfer {
     bool canAlignedDC;
 };
 
-__aicore__ inline uint32_t CountDirectFixpipeTiles(
-    uint32_t mBlocks, uint32_t nHalfBlocks, uint32_t n, bool isUpper)
+__aicore__ inline uint32_t CountDirectFixpipeTiles(uint32_t mBlocks, uint32_t nHalfBlocks, uint32_t n, bool isUpper)
 {
     uint32_t total = nHalfBlocks;
     if (isUpper) {
@@ -139,8 +135,8 @@ __aicore__ inline DirectTileGeom ResolveDirectFixpipeTile(
         return r;
     }
     const uint32_t rem = tileIdx - nHalfBlocks;
-    return isUpper ? ResolveDirectFixpipeOffUpper(rem, mBlocks, n)
-                   : ResolveDirectFixpipeOffLower(rem, mBlocks, nHalfBlocks, n);
+    return isUpper ? ResolveDirectFixpipeOffUpper(rem, mBlocks, n) :
+                     ResolveDirectFixpipeOffLower(rem, mBlocks, nHalfBlocks, n);
 }
 
 __aicore__ inline uint32_t CountDirectWideOffTiles(uint32_t mBlocks32, uint32_t nWideBlocks, bool isUpper)
@@ -224,8 +220,8 @@ __aicore__ inline DirectTileGeom ResolveDirectWideOffTile(
 }
 
 __aicore__ inline DirectTileGeom ResolveDirectWideTile(
-    uint32_t tileIdx, uint32_t mBlocks32, uint32_t nWideBlocks, uint32_t offTiles, uint32_t numUnits,
-    uint32_t n, bool isUpper)
+    uint32_t tileIdx, uint32_t mBlocks32, uint32_t nWideBlocks, uint32_t offTiles, uint32_t numUnits, uint32_t n,
+    bool isUpper)
 {
     if (numUnits == 0U) {
         return DirectTileGeom{};
@@ -255,8 +251,7 @@ __aicore__ inline uint32_t DirectWideTileStride(uint32_t nValid)
 }
 
 __aicore__ inline void InitDirectAicGmAndSync(
-    DirectAicGm& gm, GM_ADDR aPacked, GM_ADDR bPacked, GM_ADDR ringBuf,
-    const CsyrkxDirectFixpipeTilingData& t)
+    DirectAicGm& gm, GM_ADDR aPacked, GM_ADDR bPacked, GM_ADDR ringBuf, const CsyrkxDirectFixpipeTilingData& t)
 {
     gm.aPackGm.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(aPacked), static_cast<uint64_t>(t.kSlice) * t.n2Pad);
     gm.bPackGm.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(bPacked), static_cast<uint64_t>(t.kSlice) * t.nPad);
@@ -373,8 +368,7 @@ __aicore__ inline void StoreDirectInterleavedFixpipe(
         CrossCoreWaitFlag<2>(static_cast<uint16_t>(DF_ACK_FLAG_BASE + ringSlot));
     }
 
-    const uint64_t slotBase =
-        static_cast<uint64_t>(unit * CSYRKX_DF_RING_SLOTS + ringSlot) * CSYRKX_MIX_TILE_FLOATS;
+    const uint64_t slotBase = static_cast<uint64_t>(unit * CSYRKX_DF_RING_SLOTS + ringSlot) * CSYRKX_MIX_TILE_FLOATS;
     GlobalTensor<float> slotGm;
     slotGm.SetGlobalBuffer(gm.ringBase + slotBase, CSYRKX_MIX_TILE_FLOATS);
     slotGm.SetL2CacheHint(CacheMode::CACHE_MODE_PERSISTENT);
@@ -412,8 +406,7 @@ __aicore__ inline void DrainDirectInterleavedAic(uint32_t localIter)
 
 template <bool IS_WIDE>
 __aicore__ inline DirectTileGeom ResolveDirectInterleavedTile(
-    uint32_t idx, uint32_t mBlocks, uint32_t nBlocks, uint32_t offTiles, uint32_t numUnits,
-    uint32_t n, bool isUpper)
+    uint32_t idx, uint32_t mBlocks, uint32_t nBlocks, uint32_t offTiles, uint32_t numUnits, uint32_t n, bool isUpper)
 {
     if constexpr (IS_WIDE) {
         return ResolveDirectWideTile(idx, mBlocks, nBlocks, offTiles, numUnits, n, isUpper);
@@ -442,8 +435,7 @@ __aicore__ inline void DirectInterleavedAicBody(
     InitDirectAicGmAndSync(gm, aPacked, bPacked, ringBuf, t);
     DirectAicBuffers buf;
     InitDirectAicBuffers(
-        buf, IS_WIDE ? (32U * 16U) : (CBLAS3_TILE_M * 64U),
-        IS_WIDE ? (512U * 16U) : (CBLAS3_TILE_M * 64U),
+        buf, IS_WIDE ? (32U * 16U) : (CBLAS3_TILE_M * 64U), IS_WIDE ? (512U * 16U) : (CBLAS3_TILE_M * 64U),
         IS_WIDE ? (32U * 512U) : (CBLAS3_TILE_M * CBLAS3_TILE_N));
 
     DirectTileGeom curTile{};
@@ -477,8 +469,7 @@ __attribute__((noinline)) __aicore__ void InitDirectLowerShiftIdx(
 {
     LocalTensor<int32_t> baseI = ub[32768U].ReinterpretCast<int32_t>();
     LocalTensor<int32_t> shiftIdxI[3] = {
-        ub[idxBase].ReinterpretCast<int32_t>(),
-        ub[idxBase + colStride].ReinterpretCast<int32_t>(),
+        ub[idxBase].ReinterpretCast<int32_t>(), ub[idxBase + colStride].ReinterpretCast<int32_t>(),
         ub[idxBase + 2U * colStride].ReinterpretCast<int32_t>()};
     for (uint32_t f = 0U; f < 8U; ++f) {
         baseI.SetValue(f, static_cast<int32_t>(f * sizeof(float)));
@@ -505,8 +496,7 @@ __attribute__((noinline)) __aicore__ void ApplyDirectLowerShift(
 {
     LocalTensor<float> shiftTmp = ub[32768U];
     LocalTensor<uint32_t> shiftIdx[3] = {
-        ub[idxBase].ReinterpretCast<uint32_t>(),
-        ub[idxBase + colStride].ReinterpretCast<uint32_t>(),
+        ub[idxBase].ReinterpretCast<uint32_t>(), ub[idxBase + colStride].ReinterpretCast<uint32_t>(),
         ub[idxBase + 2U * colStride].ReinterpretCast<uint32_t>()};
     for (uint32_t j = 0U; j < cCnt; ++j) {
         const uint32_t localCol = cBegin + j;
@@ -515,9 +505,8 @@ __attribute__((noinline)) __aicore__ void ApplyDirectLowerShift(
             const uint32_t baseRow = localCol & ~3U;
             const uint32_t fLen = (nValid - localCol) * cblas3::COMPLEX_ELENUM;
             Gather(
-                shiftTmp[j * tileStride],
-                outBuf[j * tileStride + baseRow * cblas3::COMPLEX_ELENUM],
-                shiftIdx[rem - 1U], 0U, fLen);
+                shiftTmp[j * tileStride], outBuf[j * tileStride + baseRow * cblas3::COMPLEX_ELENUM], shiftIdx[rem - 1U],
+                0U, fLen);
         }
     }
     PipeBarrier<PIPE_V>();
@@ -532,8 +521,8 @@ __attribute__((noinline)) __aicore__ void ApplyDirectLowerShift(
 }
 
 __aicore__ inline DirectCombineTransfer MakeDirectCombineTransfer(
-    const DirectTileGeom& tile, uint32_t cBegin, uint32_t cCnt, uint32_t tileStride, uint32_t ioRows,
-    uint32_t ldc, bool allowAligned)
+    const DirectTileGeom& tile, uint32_t cBegin, uint32_t cCnt, uint32_t tileStride, uint32_t ioRows, uint32_t ldc,
+    bool allowAligned)
 {
     DirectCombineTransfer xfer{};
     xfer.cBegin = cBegin;
@@ -545,10 +534,9 @@ __aicore__ inline DirectCombineTransfer MakeDirectCombineTransfer(
     xfer.ubGapBlocks = (tileStride / 8U) - xfer.usedBlocks;
     xfer.cGmGapBytes = static_cast<uint64_t>(ldc - ioRows) * cblas3::COMPLEX_ELENUM * sizeof(float);
     xfer.can2DC = (xfer.cGmGapBytes <= MAX_2D_SRC_STRIDE);
-    xfer.canAlignedDC = allowAligned && ((ldc & 3U) == 0U) && ((tile.rowBase & 3U) == 0U) &&
-        ((ioRows & 3U) == 0U) && ((xfer.cGmGapBytes >> 5U) <= MAX_2D_SRC_STRIDE);
-    xfer.cOffBase =
-        (static_cast<uint64_t>(tile.colBase + cBegin) * ldc + tile.rowBase) * cblas3::COMPLEX_ELENUM;
+    xfer.canAlignedDC = allowAligned && ((ldc & 3U) == 0U) && ((tile.rowBase & 3U) == 0U) && ((ioRows & 3U) == 0U) &&
+                        ((xfer.cGmGapBytes >> 5U) <= MAX_2D_SRC_STRIDE);
+    xfer.cOffBase = (static_cast<uint64_t>(tile.colBase + cBegin) * ldc + tile.rowBase) * cblas3::COMPLEX_ELENUM;
     return xfer;
 }
 
@@ -566,26 +554,24 @@ __aicore__ inline void LoadDirectCombineC(
     }
     if (xfer.cCnt > 1U && xfer.can2DC) {
         DataCopyExtParams cInP{
-            static_cast<uint16_t>(xfer.cCnt), xfer.colBytes, static_cast<uint32_t>(xfer.cGmGapBytes),
-            xfer.ubGapBlocks, 0U};
+            static_cast<uint16_t>(xfer.cCnt), xfer.colBytes, static_cast<uint32_t>(xfer.cGmGapBytes), xfer.ubGapBlocks,
+            0U};
         DataCopyPad(cDst, cGm[xfer.cOffBase], cInP, noPad);
         return;
     }
     DataCopyExtParams cInP{1U, xfer.colBytes, 0U, 0U, 0U};
     for (uint32_t j = 0U; j < xfer.cCnt; ++j) {
         const uint64_t jOff =
-            (static_cast<uint64_t>(tile.colBase + xfer.cBegin + j) * ldc + tile.rowBase) *
-            cblas3::COMPLEX_ELENUM;
+            (static_cast<uint64_t>(tile.colBase + xfer.cBegin + j) * ldc + tile.rowBase) * cblas3::COMPLEX_ELENUM;
         DataCopyPad(cDst[j * xfer.tileStride], cGm[jOff], cInP, noPad);
     }
 }
 
 __aicore__ inline void ReadDirectRingTileAndAck(
-    const LocalTensor<float>& ringDst, __gm__ float* ringBase, uint32_t unit, uint16_t ringSlot,
-    uint32_t cBegin, uint32_t fElems, uint32_t tileStride, event_t ev)
+    const LocalTensor<float>& ringDst, __gm__ float* ringBase, uint32_t unit, uint16_t ringSlot, uint32_t cBegin,
+    uint32_t fElems, uint32_t tileStride, event_t ev)
 {
-    const uint64_t slotBase =
-        static_cast<uint64_t>(unit * CSYRKX_DF_RING_SLOTS + ringSlot) * CSYRKX_MIX_TILE_FLOATS;
+    const uint64_t slotBase = static_cast<uint64_t>(unit * CSYRKX_DF_RING_SLOTS + ringSlot) * CSYRKX_MIX_TILE_FLOATS;
     GlobalTensor<float> slotGm;
     slotGm.SetGlobalBuffer(ringBase + slotBase, CSYRKX_MIX_TILE_FLOATS);
     slotGm.SetL2CacheHint(CacheMode::CACHE_MODE_PERSISTENT);
@@ -596,8 +582,8 @@ __aicore__ inline void ReadDirectRingTileAndAck(
 }
 
 __aicore__ inline void ApplyDirectScaleAdd(
-    const LocalTensor<float>& ringBuf, const LocalTensor<float>& cBuf, float scaleUp, uint32_t fElems,
-    bool applyBeta, event_t ev, bool& vWaitFlag)
+    const LocalTensor<float>& ringBuf, const LocalTensor<float>& cBuf, float scaleUp, uint32_t fElems, bool applyBeta,
+    event_t ev, bool& vWaitFlag)
 {
     if (applyBeta) {
         if (scaleUp != 1.0F) {
@@ -629,23 +615,22 @@ __aicore__ inline void StoreDirectCombineRect(
     }
     if (xfer.cCnt > 1U && xfer.can2DC) {
         DataCopyExtParams cOutP{
-            static_cast<uint16_t>(xfer.cCnt), xfer.colBytes, xfer.ubGapBlocks,
-            static_cast<uint32_t>(xfer.cGmGapBytes), 0U};
+            static_cast<uint16_t>(xfer.cCnt), xfer.colBytes, xfer.ubGapBlocks, static_cast<uint32_t>(xfer.cGmGapBytes),
+            0U};
         DataCopyPad(cGm[xfer.cOffBase], outBuf, cOutP);
         return;
     }
     DataCopyExtParams cOutP{1U, xfer.colBytes, 0U, 0U, 0U};
     for (uint32_t j = 0U; j < xfer.cCnt; ++j) {
         const uint64_t jOff =
-            (static_cast<uint64_t>(tile.colBase + xfer.cBegin + j) * ldc + tile.rowBase) *
-            cblas3::COMPLEX_ELENUM;
+            (static_cast<uint64_t>(tile.colBase + xfer.cBegin + j) * ldc + tile.rowBase) * cblas3::COMPLEX_ELENUM;
         DataCopyPad(cGm[jOff], outBuf[j * xfer.tileStride], cOutP);
     }
 }
 
 __aicore__ inline void StoreDirectDiagCols(
-    const GlobalTensor<float>& cGm, const LocalTensor<float>& outBuf, const DirectTileGeom& tile,
-    uint32_t cBegin, uint32_t cCnt, uint32_t tileStride, uint32_t ldc, bool isUpper)
+    const GlobalTensor<float>& cGm, const LocalTensor<float>& outBuf, const DirectTileGeom& tile, uint32_t cBegin,
+    uint32_t cCnt, uint32_t tileStride, uint32_t ldc, bool isUpper)
 {
     for (uint32_t j = 0U; j < cCnt; ++j) {
         const uint32_t localCol = cBegin + j;
@@ -653,8 +638,7 @@ __aicore__ inline void StoreDirectDiagCols(
         if (isUpper) {
             const uint32_t rawLen = tile.diagRowOff + localCol + 1U;
             const uint32_t len = (rawLen <= tile.nValid) ? rawLen : tile.nValid;
-            const uint64_t jOff =
-                (static_cast<uint64_t>(col) * ldc + tile.rowBase) * cblas3::COMPLEX_ELENUM;
+            const uint64_t jOff = (static_cast<uint64_t>(col) * ldc + tile.rowBase) * cblas3::COMPLEX_ELENUM;
             DataCopyExtParams cOutP{
                 1U, len * cblas3::COMPLEX_ELENUM * static_cast<uint32_t>(sizeof(float)), 0U, 0U, 0U};
             DataCopyPad(cGm[jOff], outBuf[j * tileStride], cOutP);
@@ -662,9 +646,8 @@ __aicore__ inline void StoreDirectDiagCols(
             const uint32_t len = tile.nValid - localCol;
             const uint64_t jOff =
                 (static_cast<uint64_t>(col) * ldc + (tile.rowBase + localCol)) * cblas3::COMPLEX_ELENUM;
-            const uint32_t ubOff = ((localCol & 3U) == 0U)
-                ? (j * tileStride + localCol * cblas3::COMPLEX_ELENUM)
-                : (j * tileStride);
+            const uint32_t ubOff =
+                ((localCol & 3U) == 0U) ? (j * tileStride + localCol * cblas3::COMPLEX_ELENUM) : (j * tileStride);
             DataCopyExtParams cOutP{
                 1U, len * cblas3::COMPLEX_ELENUM * static_cast<uint32_t>(sizeof(float)), 0U, 0U, 0U};
             DataCopyPad(cGm[jOff], outBuf[ubOff], cOutP);
@@ -701,9 +684,8 @@ __aicore__ inline void WaitDirectCombineSlotReady(
 
 __aicore__ inline void ProcessDirectFixpipeCombineTile(
     const LocalTensor<float>& ub, const LocalTensor<float>& ringBuf, const LocalTensor<float>& cBuf,
-    const GlobalTensor<float>& cGm, __gm__ float* ringBase, const DirectTileGeom& tile, uint32_t unit,
-    uint32_t sub, uint16_t ringSlot, event_t ev, const CsyrkxDirectFixpipeTilingData& t,
-    bool& mte3Wait, bool& vWait)
+    const GlobalTensor<float>& cGm, __gm__ float* ringBase, const DirectTileGeom& tile, uint32_t unit, uint32_t sub,
+    uint16_t ringSlot, event_t ev, const CsyrkxDirectFixpipeTilingData& t, bool& mte3Wait, bool& vWait)
 {
     const bool isUpper = (t.uploMode == CBLAS3_UPLO_UPPER);
     const bool applyBeta = (t.isBetaZero == 0U);
@@ -791,9 +773,8 @@ __aicore__ inline void DrainDirectRingSignals(
     const bool isUpper = (t.uploMode == CBLAS3_UPLO_UPPER);
     const uint32_t mBlocks = IS_WIDE ? cblas3::CeilDivU(t.n, 32U) : cblas3::CeilDivU(t.n, CBLAS3_TILE_M);
     const uint32_t nBlocks = IS_WIDE ? cblas3::CeilDivU(t.n, 256U) : cblas3::CeilDivU(t.n, 64U);
-    const uint32_t totalTiles = IS_WIDE
-        ? (mBlocks + CountDirectWideOffTiles(mBlocks, nBlocks, isUpper))
-        : CountDirectFixpipeTiles(mBlocks, nBlocks, t.n, isUpper);
+    const uint32_t totalTiles = IS_WIDE ? (mBlocks + CountDirectWideOffTiles(mBlocks, nBlocks, isUpper)) :
+                                          CountDirectFixpipeTiles(mBlocks, nBlocks, t.n, isUpper);
     uint32_t localIter = 0U;
     for (uint32_t tileIdx = unit; tileIdx < totalTiles; tileIdx += numUnits) {
         const uint16_t ringSlot = static_cast<uint16_t>(localIter & 3U);
@@ -969,14 +950,13 @@ template <bool IS_UPPER>
 __aicore__ inline DirectCombineTransfer PrepareDirectWideTransfer(
     const DirectTileGeom& tile, uint32_t sub, bool applyBeta, uint32_t ldc, uint32_t& cBegin, uint32_t& cCnt)
 {
-    const uint32_t splitCol = (tile.isDiag && applyBeta)
-        ? ((tile.mValid > 16U) ? 16U : tile.mValid)
-        : ((tile.mValid + 1U) / 2U);
+    const uint32_t splitCol =
+        (tile.isDiag && applyBeta) ? ((tile.mValid > 16U) ? 16U : tile.mValid) : ((tile.mValid + 1U) / 2U);
     cBegin = (sub == 0U) ? 0U : splitCol;
     cCnt = ((sub == 0U) ? splitCol : tile.mValid) - cBegin;
     const uint32_t tileStride = DirectWideTileStride(tile.nValid);
-    const bool shortUpper = IS_UPPER && tile.isDiag && applyBeta && (sub == 0U) &&
-        (tile.diagRowOff + 16U < tile.nValid);
+    const bool shortUpper =
+        IS_UPPER && tile.isDiag && applyBeta && (sub == 0U) && (tile.diagRowOff + 16U < tile.nValid);
     const uint32_t ioRows = shortUpper ? (tile.diagRowOff + 16U) : tile.nValid;
     return MakeDirectCombineTransfer(tile, cBegin, cCnt, tileStride, ioRows, ldc, true);
 }
@@ -1003,9 +983,8 @@ __aicore__ inline void StoreDirectWideTileOut(
 template <bool IS_UPPER>
 __aicore__ inline void ProcessDirectWideCombineTile(
     const LocalTensor<float>& ub, const LocalTensor<float>& ringBuf, const LocalTensor<float>& cBuf,
-    const GlobalTensor<float>& cGm, __gm__ float* ringBase, const DirectTileGeom& tile, uint32_t unit,
-    uint32_t sub, uint16_t ringSlot, event_t ev, const CsyrkxDirectFixpipeTilingData& t,
-    bool& mte3Wait, bool& vWait)
+    const GlobalTensor<float>& cGm, __gm__ float* ringBase, const DirectTileGeom& tile, uint32_t unit, uint32_t sub,
+    uint16_t ringSlot, event_t ev, const CsyrkxDirectFixpipeTilingData& t, bool& mte3Wait, bool& vWait)
 {
     const bool applyBeta = (t.isBetaZero == 0U);
     uint32_t cBegin = 0U;
@@ -1111,12 +1090,10 @@ __aicore__ inline void BuildWideDiagMasks(const LocalTensor<float>& ub, uint32_t
 
 template <bool IS_UPPER>
 __aicore__ inline bool PublishAndCheckWideExtremeFlag(
-    GM_ADDR ringBuf, uint32_t aivIdx, uint32_t aivNum, bool localExtreme, bool applyBeta,
-    const LocalTensor<float>& ub)
+    GM_ADDR ringBuf, uint32_t aivIdx, uint32_t aivNum, bool localExtreme, bool applyBeta, const LocalTensor<float>& ub)
 {
     const uint32_t numUnits = aivNum >> 1U;
-    const uint64_t flagBaseOff =
-        static_cast<uint64_t>(numUnits) * CSYRKX_DF_RING_SLOTS * CSYRKX_MIX_TILE_FLOATS;
+    const uint64_t flagBaseOff = static_cast<uint64_t>(numUnits) * CSYRKX_DF_RING_SLOTS * CSYRKX_MIX_TILE_FLOATS;
     GlobalTensor<float> flagGm;
     flagGm.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(ringBuf) + flagBaseOff, 1024U);
     flagGm.SetL2CacheHint(CacheMode::CACHE_MODE_PERSISTENT);
@@ -1151,8 +1128,8 @@ __aicore__ inline bool PublishAndCheckWideExtremeFlag(
 
 template <DirectPackKind PACK_KIND, bool CHECK_EXTREME>
 __aicore__ inline bool RunDirectPack(
-    GM_ADDR a, GM_ADDR b, GM_ADDR aPacked, GM_ADDR bPacked, const CsyrkxDirectFixpipeTilingData& t,
-    uint32_t aivIdx, uint32_t aivNum, const LocalTensor<float>& ub)
+    GM_ADDR a, GM_ADDR b, GM_ADDR aPacked, GM_ADDR bPacked, const CsyrkxDirectFixpipeTilingData& t, uint32_t aivIdx,
+    uint32_t aivNum, const LocalTensor<float>& ub)
 {
     if constexpr (PACK_KIND == DirectPackKind::OP_N) {
         return DirectFixpipePackNBody<CHECK_EXTREME>(a, b, aPacked, bPacked, t, aivIdx, aivNum, ub);
@@ -1174,10 +1151,9 @@ __aicore__ inline void DirectWideAivRun(
     LocalTensor<float> ub = ubBuf.Get<float>();
     const uint32_t aivIdx = static_cast<uint32_t>(GetBlockIdx());
     const uint32_t aivNum = static_cast<uint32_t>(GetBlockNum()) * 2U;
-    const bool localExtreme =
-        RunDirectPack<PACK_KIND, true>(a, b, aPacked, bPacked, tiling, aivIdx, aivNum, ub);
-    const bool hasExtreme = PublishAndCheckWideExtremeFlag<IS_UPPER>(
-        ringBuf, aivIdx, aivNum, localExtreme, tiling.isBetaZero == 0U, ub);
+    const bool localExtreme = RunDirectPack<PACK_KIND, true>(a, b, aPacked, bPacked, tiling, aivIdx, aivNum, ub);
+    const bool hasExtreme =
+        PublishAndCheckWideExtremeFlag<IS_UPPER>(ringBuf, aivIdx, aivNum, localExtreme, tiling.isBetaZero == 0U, ub);
     if (hasExtreme) {
         DirectExtremeAivFallback<true>(a, b, c, tiling, ub);
     } else {
@@ -1213,10 +1189,8 @@ __aicore__ inline void DirectFixpipeEntryBody(
         LocalTensor<float> ub = ubBuf.Get<float>();
         const uint32_t aivIdx = static_cast<uint32_t>(GetBlockIdx());
         const uint32_t aivNum = static_cast<uint32_t>(GetBlockNum()) * 2U;
-        const bool localExtreme =
-            RunDirectPack<PACK_KIND, true>(a, b, aPacked, bPacked, tiling, aivIdx, aivNum, ub);
-        const bool hasExtreme =
-            PublishAndCheckWideExtremeFlag<true>(ringBuf, aivIdx, aivNum, localExtreme, false, ub);
+        const bool localExtreme = RunDirectPack<PACK_KIND, true>(a, b, aPacked, bPacked, tiling, aivIdx, aivNum, ub);
+        const bool hasExtreme = PublishAndCheckWideExtremeFlag<true>(ringBuf, aivIdx, aivNum, localExtreme, false, ub);
         if (hasExtreme) {
             DirectExtremeAivFallback<false>(a, b, c, tiling, ub);
         } else {
@@ -1291,30 +1265,27 @@ extern "C" __global__ __aicore__ __schedmode__(1) void csyrkx_direct_fixpipe_t_k
     DirectFixpipeEntryBody<DirectPackKind::OP_T_5HD>(a, b, aPacked, bPacked, ringBuf, c, tiling);
 }
 
-void csyrkx_direct_fixpipe_mix_kernel_do(
-    uint32_t blockDim, void* stream, GM_ADDR a, GM_ADDR b, GM_ADDR aPacked, GM_ADDR bPacked, GM_ADDR ringBuf,
-    GM_ADDR c, CsyrkxDirectFixpipeTilingData tiling)
+aclError csyrkx_direct_fixpipe_mix_kernel_do(
+    uint32_t blockDim, void* stream, GM_ADDR a, GM_ADDR b, GM_ADDR aPacked, GM_ADDR bPacked, GM_ADDR ringBuf, GM_ADDR c,
+    CsyrkxDirectFixpipeTilingData tiling)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     if (tiling.kSlice != 16U) {
         if (tiling.isTrans == 0U) {
-            csyrkx_direct_fixpipe_n_kernel<<<blockDim, nullptr, stream>>>(
-                a, b, aPacked, bPacked, ringBuf, c, tiling);
+            csyrkx_direct_fixpipe_n_kernel<<<blockDim, nullptr, stream>>>(a, b, aPacked, bPacked, ringBuf, c, tiling);
         } else {
-            csyrkx_direct_fixpipe_t_kernel<<<blockDim, nullptr, stream>>>(
-                a, b, aPacked, bPacked, ringBuf, c, tiling);
+            csyrkx_direct_fixpipe_t_kernel<<<blockDim, nullptr, stream>>>(a, b, aPacked, bPacked, ringBuf, c, tiling);
         }
-        return;
+        return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     }
     const bool isUpper = (tiling.uploMode == CBLAS3_UPLO_UPPER);
     if (tiling.isTrans == 0U) {
         if (isUpper) {
-            csyrkx_direct_wide_n_u_kernel<<<blockDim, nullptr, stream>>>(
-                a, b, aPacked, bPacked, ringBuf, c, tiling);
+            csyrkx_direct_wide_n_u_kernel<<<blockDim, nullptr, stream>>>(a, b, aPacked, bPacked, ringBuf, c, tiling);
         } else {
-            csyrkx_direct_wide_n_l_kernel<<<blockDim, nullptr, stream>>>(
-                a, b, aPacked, bPacked, ringBuf, c, tiling);
+            csyrkx_direct_wide_n_l_kernel<<<blockDim, nullptr, stream>>>(a, b, aPacked, bPacked, ringBuf, c, tiling);
         }
-        return;
+        return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     }
     if (tiling.k <= 8U && tiling.lda <= 16U && tiling.ldb <= 16U && tiling.n2Pad <= 8192U) {
         if (isUpper) {
@@ -1324,8 +1295,8 @@ void csyrkx_direct_fixpipe_mix_kernel_do(
             csyrkx_direct_wide_t_fast_l_kernel<<<blockDim, nullptr, stream>>>(
                 a, b, aPacked, bPacked, ringBuf, c, tiling);
         }
-        return;
+        return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     }
-    csyrkx_direct_wide_t_5hd_kernel<<<blockDim, nullptr, stream>>>(
-        a, b, aPacked, bPacked, ringBuf, c, tiling);
+    csyrkx_direct_wide_t_5hd_kernel<<<blockDim, nullptr, stream>>>(a, b, aPacked, bPacked, ringBuf, c, tiling);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }

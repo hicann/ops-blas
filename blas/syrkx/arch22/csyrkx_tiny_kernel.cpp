@@ -13,6 +13,7 @@
  * \brief aclblasCsyrkx direct AIV kernels (Tiny, Skinny-N long-K, and BRCB low-K) for arch22.
  */
 
+#include "csyrkx_kernel.h"
 #include "csyrkx_kernel_common.h"
 
 using namespace AscendC;
@@ -23,8 +24,8 @@ namespace {
 // Marked noinline so hot paths suffer zero code bloat.
 __attribute__((noinline)) __aicore__ void ComputePairExtremeDD(
     const GlobalTensor<float>& aGm, const GlobalTensor<float>& bGm, const GlobalTensor<float>& cGm,
-    const LocalTensor<float>& aBuf, const LocalTensor<float>& bBuf, const LocalTensor<float>& cBuf,
-    uint32_t row, uint32_t col, const CsyrkxDirectTilingData& t)
+    const LocalTensor<float>& aBuf, const LocalTensor<float>& bBuf, const LocalTensor<float>& cBuf, uint32_t row,
+    uint32_t col, const CsyrkxDirectTilingData& t)
 {
     const DataCopyPadExtParams<float> noPad{false, 0U, 0U, 0.0F};
     const uint64_t cOff = (static_cast<uint64_t>(col) * t.ldc + row) * cblas3::COMPLEX_ELENUM;
@@ -75,8 +76,8 @@ __attribute__((noinline)) __aicore__ void DirectSmallExtremeColumnsDD(
 // Tile-scoped 48-bit 5-bucket double-float fallback for brcb_low_k on extreme inputs.
 __attribute__((noinline)) __aicore__ void DirectBrcbTileExtremeDD(
     const GlobalTensor<float>& aGm, const GlobalTensor<float>& bGm, const GlobalTensor<float>& cGm,
-    const LocalTensor<float>& aBuf, const LocalTensor<float>& bBuf, const LocalTensor<float>& cBuf,
-    uint32_t rowBase, uint32_t validRows, uint32_t colBase, uint32_t validCols, bool isDiag, bool isUpper,
+    const LocalTensor<float>& aBuf, const LocalTensor<float>& bBuf, const LocalTensor<float>& cBuf, uint32_t rowBase,
+    uint32_t validRows, uint32_t colBase, uint32_t validCols, bool isDiag, bool isUpper,
     const CsyrkxDirectTilingData& t)
 {
     for (uint32_t j = 0U; j < validCols; ++j) {
@@ -115,8 +116,8 @@ __aicore__ inline float ComputeMaxAbsPlanes(
 }
 
 __aicore__ inline float ComputeMaxAbsB(
-    const LocalTensor<float>& bStage, uint32_t numCols, uint32_t colLenFloats, uint32_t colStrideFloats,
-    bool isContig, uint32_t halfStride, const LocalTensor<float>& maxBuf, const LocalTensor<float>& absBuf,
+    const LocalTensor<float>& bStage, uint32_t numCols, uint32_t colLenFloats, uint32_t colStrideFloats, bool isContig,
+    uint32_t halfStride, const LocalTensor<float>& maxBuf, const LocalTensor<float>& absBuf,
     const LocalTensor<float>& tmpA, const LocalTensor<float>& tmpB)
 {
     Duplicate(maxBuf, 0.0F, halfStride);
@@ -179,14 +180,13 @@ struct TinyCtx {
     LocalTensor<uint32_t> shiftBaseU;
 };
 
-__aicore__ inline void InitTinyCtxFromSlab(
-    const LocalTensor<float>& ub, TinyCtx& ctx, GM_ADDR a, GM_ADDR b, GM_ADDR c)
+__aicore__ inline void InitTinyCtxFromSlab(const LocalTensor<float>& ub, TinyCtx& ctx, GM_ADDR a, GM_ADDR b, GM_ADDR c)
 {
     ctx.aGm.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(a));
     ctx.bGm.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(b));
     ctx.cGm.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(c));
 
-    constexpr uint32_t hs = TINY_AR_STRIDE; // 128 floats
+    constexpr uint32_t hs = TINY_AR_STRIDE;                   // 128 floats
     constexpr uint32_t stageFloats = TINY_MAX_K * TINY_N_PAD; // 12288 floats
     constexpr uint32_t arOff = 2U * stageFloats;
     constexpr uint32_t aiOff = arOff + (TINY_MAX_K + 1U) * hs;
@@ -267,12 +267,11 @@ __aicore__ inline bool CheckTinyExtremeAndGather(
         SetFlag<HardEvent::V_S>(EVENT_ID0);
         WaitFlag<HardEvent::V_S>(EVENT_ID0);
         extreme = !(ReadFastReduceMaxSlots(ctx.tmpA, aCheckElems) <= TINY_EXT_THRESH) ||
-            !(ReadFastReduceMaxSlots(ctx.tmpB, bCheckElems) <= TINY_EXT_THRESH);
+                  !(ReadFastReduceMaxSlots(ctx.tmpB, bCheckElems) <= TINY_EXT_THRESH);
     }
 
     LocalTensor<uint32_t> baseIdxU = ctx.baseIdx.ReinterpretCast<uint32_t>();
-    const uint32_t pStepBytes =
-        IS_TRANS ? (cblas3::COMPLEX_ELENUM * static_cast<uint32_t>(sizeof(float))) : aColBytes;
+    const uint32_t pStepBytes = IS_TRANS ? (cblas3::COMPLEX_ELENUM * static_cast<uint32_t>(sizeof(float))) : aColBytes;
     for (uint32_t p = 0U; p < tiling.k; ++p) {
         const uint32_t pBytes = p * pStepBytes;
         Gather(ctx.arAll[p * hs], ctx.aStage, baseIdxU, pBytes, loadRows);
@@ -343,8 +342,7 @@ __aicore__ inline void ApplyTinyRealBeta(
         WaitFlag<HardEvent::MTE3_V>(outEv);
         outInFlight[cur] = false;
     }
-    InterleavePlanes5HD(
-        ctx.cOut[cur], ctx.interTmp, alphaIsOne ? srcRe : ctx.cr, alphaIsOne ? srcIm : ctx.ci, runLen);
+    InterleavePlanes5HD(ctx.cOut[cur], ctx.interTmp, alphaIsOne ? srcRe : ctx.cr, alphaIsOne ? srcIm : ctx.ci, runLen);
     if (!applyBeta) {
         return;
     }
@@ -437,9 +435,8 @@ __aicore__ inline void ComputeTinyColumn(
     PipeBarrier<PIPE_V>();
 
     for (uint32_t p = 0U; p < tiling.k; ++p) {
-        const uint32_t bIdx = IS_TRANS
-            ? (col * bColStrideFloats + p * cblas3::COMPLEX_ELENUM)
-            : (p * bColStrideFloats + col * cblas3::COMPLEX_ELENUM);
+        const uint32_t bIdx = IS_TRANS ? (col * bColStrideFloats + p * cblas3::COMPLEX_ELENUM) :
+                                         (p * bColStrideFloats + col * cblas3::COMPLEX_ELENUM);
         const float br = ctx.bStage.GetValue(bIdx);
         const float bi = ctx.bStage.GetValue(bIdx + 1U);
         const LocalTensor<float>& arP = ctx.arAll[p * hs + colAligned];
@@ -487,14 +484,14 @@ __aicore__ inline void TinyKernelBody(GM_ADDR a, GM_ADDR b, GM_ADDR c, const Csy
 
     uint32_t bColStrideFloats = 0U;
     const bool extremeMode = PreloadAndDeinterleaveTiny<IS_TRANS>(ctx, tiling, loadRows, isUpper, bColStrideFloats);
-    const bool extremeBeta = applyBeta &&
-        (FabsF32(tiling.betaRe) > TINY_EXT_THRESH || FabsF32(tiling.betaIm) > TINY_EXT_THRESH);
+    const bool extremeBeta =
+        applyBeta && (FabsF32(tiling.betaRe) > TINY_EXT_THRESH || FabsF32(tiling.betaIm) > TINY_EXT_THRESH);
     const bool smallComplex = (tiling.n <= 8U && tiling.k <= 8U && (tiling.alphaIm != 0.0F || tiling.betaIm != 0.0F));
     if (extremeMode || extremeBeta || smallComplex) {
         SetFlag<HardEvent::V_MTE2>(EVENT_ID0);
         WaitFlag<HardEvent::V_MTE2>(EVENT_ID0);
-        DirectSmallExtremeColumnsDD(ctx.aGm, ctx.bGm, ctx.cGm, ctx.aStage, ctx.bStage, ctx.cOut[0], tiling, coreIdx,
-                                    coreNum);
+        DirectSmallExtremeColumnsDD(
+            ctx.aGm, ctx.bGm, ctx.cGm, ctx.aStage, ctx.bStage, ctx.cOut[0], tiling, coreIdx, coreNum);
         return;
     }
 
@@ -504,8 +501,8 @@ __aicore__ inline void TinyKernelBody(GM_ADDR a, GM_ADDR b, GM_ADDR c, const Csy
     for (uint32_t wave = 0U; wave * coreNum < tiling.n; ++wave) {
         const uint32_t col = SnakeIdx(wave, coreIdx, coreNum);
         if (col < tiling.n) {
-            ComputeTinyColumn<IS_TRANS>(ctx, tiling, col, cSlot & 1U, isUpper, applyBeta, bColStrideFloats, outInFlight,
-                                        cInUsed);
+            ComputeTinyColumn<IS_TRANS>(
+                ctx, tiling, col, cSlot & 1U, isUpper, applyBeta, bColStrideFloats, outInFlight, cInUsed);
             ++cSlot;
         }
     }
@@ -555,8 +552,8 @@ __aicore__ inline void InitSkinnyCtxFromSlab(
     ctx.bGm.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(b));
     ctx.cGm.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(c));
 
-    constexpr uint32_t stageFloats = IS_TRANS ? (SKINNY_DOT_CHUNK * cblas3::COMPLEX_ELENUM)
-                                              : (SKINNY_N_K_CHUNK * SKINNY_N_PAD_FLOATS);
+    constexpr uint32_t stageFloats =
+        IS_TRANS ? (SKINNY_DOT_CHUNK * cblas3::COMPLEX_ELENUM) : (SKINNY_N_K_CHUNK * SKINNY_N_PAD_FLOATS);
     const uint32_t v0 = 2U * stageFloats;
     const uint32_t idx0 = v0 + 16U * chunk + 160U;
     ctx.aStage = ub[0U];
@@ -903,8 +900,8 @@ __aicore__ inline void InitBrcbTables(
             PipeBarrier<PIPE_V>();
         }
         for (uint32_t r = 0U; r < 3U; ++r) {
-            Adds(ctx.shiftIdxI[r], baseI, static_cast<int32_t>((r + 1U) * cblas3::COMPLEX_ELENUM * sizeof(float)),
-                 256U);
+            Adds(
+                ctx.shiftIdxI[r], baseI, static_cast<int32_t>((r + 1U) * cblas3::COMPLEX_ELENUM * sizeof(float)), 256U);
         }
         PipeBarrier<PIPE_V>();
         for (uint32_t r = 0U; r < 3U; ++r) {
@@ -953,8 +950,7 @@ __aicore__ inline void TransposeBrcbMatrix5HD(
     }
 }
 
-__aicore__ inline void GatherBrcbTrans1D(
-    const BrcbCtx& ctx, uint32_t k, uint32_t validRows, uint32_t cCnt)
+__aicore__ inline void GatherBrcbTrans1D(const BrcbCtx& ctx, uint32_t k, uint32_t validRows, uint32_t cCnt)
 {
     for (uint32_t p = 0U; p < k; ++p) {
         const int32_t reOff = static_cast<int32_t>(p * cblas3::COMPLEX_ELENUM * sizeof(float));
@@ -987,8 +983,8 @@ __aicore__ inline void LoadBrcbHalfTileTrans(
         DataCopyExtParams aP{1U, aBytes, 0U, 0U, 0U};
         DataCopyExtParams bP{1U, bBytes, 0U, 0U, 0U};
         DataCopyPad(ctx.tmpA, ctx.aGm[static_cast<uint64_t>(rowBase) * tiling.lda * cblas3::COMPLEX_ELENUM], aP, noPad);
-        DataCopyPad(ctx.interTmp, ctx.bGm[static_cast<uint64_t>(halfColBase) * tiling.ldb * cblas3::COMPLEX_ELENUM], bP,
-                    noPad);
+        DataCopyPad(
+            ctx.interTmp, ctx.bGm[static_cast<uint64_t>(halfColBase) * tiling.ldb * cblas3::COMPLEX_ELENUM], bP, noPad);
     } else {
         LoadCols2DToUb(ctx.prod0, ctx.aGm, rowBase, validRows, k, tiling.lda, rawStrideT, true, EVENT_ID2);
         LoadCols2DToUb(ctx.prod1, ctx.bGm, halfColBase, cCnt, k, tiling.ldb, rawStrideT, true, EVENT_ID2);
@@ -1067,7 +1063,7 @@ __aicore__ inline bool CheckBrcbTileExtreme(const BrcbCtx& ctx, uint32_t k)
     SetFlag<HardEvent::V_S>(EVENT_ID2);
     WaitFlag<HardEvent::V_S>(EVENT_ID2);
     return !(ReadFastReduceMaxSlots(ctx.maxSlotsA, aPlaneLen) <= TINY_EXT_THRESH) ||
-        !(ReadFastReduceMaxSlots(ctx.maxSlotsB, bPlaneLen) <= TINY_EXT_THRESH);
+           !(ReadFastReduceMaxSlots(ctx.maxSlotsB, bPlaneLen) <= TINY_EXT_THRESH);
 }
 
 __aicore__ inline void ApplyBrcbBatchAlpha(const BrcbCtx& ctx, const CsyrkxDirectTilingData& tiling, uint32_t elems)
@@ -1258,9 +1254,9 @@ __aicore__ inline void StoreBrcbBatch(
             const uint32_t len = validRows - localCol;
             const uint64_t jOff =
                 (static_cast<uint64_t>(col) * tiling.ldc + (rowBase + localCol)) * cblas3::COMPLEX_ELENUM;
-            const uint32_t ubOff = ((localCol & 3U) == 0U)
-                ? (j * BRCB_TILE_N * cblas3::COMPLEX_ELENUM + localCol * cblas3::COMPLEX_ELENUM)
-                : (j * BRCB_TILE_N * cblas3::COMPLEX_ELENUM);
+            const uint32_t ubOff = ((localCol & 3U) == 0U) ?
+                                       (j * BRCB_TILE_N * cblas3::COMPLEX_ELENUM + localCol * cblas3::COMPLEX_ELENUM) :
+                                       (j * BRCB_TILE_N * cblas3::COMPLEX_ELENUM);
             DataCopyExtParams cOutP{
                 1U, len * cblas3::COMPLEX_ELENUM * static_cast<uint32_t>(sizeof(float)), 0U, 0U, 0U};
             DataCopyPad(ctx.cGm[jOff], ctx.cOut[cur][ubOff], cOutP);
@@ -1301,8 +1297,7 @@ __aicore__ inline void StreamBrcbHalfTileBatches(
 {
     const uint32_t colBytes = validRows * cblas3::COMPLEX_ELENUM * static_cast<uint32_t>(sizeof(float));
     const uint32_t ubGapBlocks = (BRCB_TILE_N / 4U) - cblas3::CeilDivU(validRows, 4U);
-    const uint64_t cGmGapBytes =
-        static_cast<uint64_t>(tiling.ldc - validRows) * cblas3::COMPLEX_ELENUM * sizeof(float);
+    const uint64_t cGmGapBytes = static_cast<uint64_t>(tiling.ldc - validRows) * cblas3::COMPLEX_ELENUM * sizeof(float);
     const bool can2DC = (cGmGapBytes <= MAX_2D_SRC_STRIDE);
 
     for (uint32_t cOff = 0U; cOff < cCnt; cOff += BRCB_BATCH_C) {
@@ -1311,8 +1306,9 @@ __aicore__ inline void StreamBrcbHalfTileBatches(
         const uint64_t cBatchOff =
             (static_cast<uint64_t>(halfColBase + cOff) * tiling.ldc + rowBase) * cblas3::COMPLEX_ELENUM;
         if (applyBeta) {
-            PrefetchBrcbC(ctx, tiling, cur, rowBase, halfColBase, cOff, bCols, colBytes, ubGapBlocks, cGmGapBytes,
-                          can2DC, cBatchOff, vUsedForMte2);
+            PrefetchBrcbC(
+                ctx, tiling, cur, rowBase, halfColBase, cOff, bCols, colBytes, ubGapBlocks, cGmGapBytes, can2DC,
+                cBatchOff, vUsedForMte2);
         }
         ComputeBrcbBatchFmaAndAlpha(ctx, tiling, cOff, bCols, validRows > 64U);
         ApplyBrcbBetaAndLowerShift(
@@ -1440,28 +1436,34 @@ extern "C" __global__ __aicore__ void csyrkx_brcb_low_k_kernel(
     DrainCombineSlots(vWaitMte3, vUsedForMte2);
 }
 
-void csyrkx_tiny_kernel_do(
+aclError csyrkx_tiny_kernel_do(
     uint32_t blockDim, void* stream, GM_ADDR a, GM_ADDR b, GM_ADDR c, CsyrkxDirectTilingData tiling)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     if (tiling.isTrans != 0U) {
         csyrkx_tiny_t_kernel<<<blockDim, nullptr, stream>>>(a, b, c, tiling);
     } else {
         csyrkx_tiny_n_kernel<<<blockDim, nullptr, stream>>>(a, b, c, tiling);
     }
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }
 
-void csyrkx_skinny_n_kernel_do(
+aclError csyrkx_skinny_n_kernel_do(
     uint32_t blockDim, void* stream, GM_ADDR a, GM_ADDR b, GM_ADDR c, CsyrkxDirectTilingData tiling)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     if (tiling.isTrans != 0U) {
         csyrkx_skinny_n_t_kernel<<<blockDim, nullptr, stream>>>(a, b, c, tiling);
     } else {
         csyrkx_skinny_n_n_kernel<<<blockDim, nullptr, stream>>>(a, b, c, tiling);
     }
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }
 
-void csyrkx_brcb_low_k_kernel_do(
+aclError csyrkx_brcb_low_k_kernel_do(
     uint32_t blockDim, void* stream, GM_ADDR a, GM_ADDR b, GM_ADDR c, CsyrkxDirectTilingData tiling)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     csyrkx_brcb_low_k_kernel<<<blockDim, nullptr, stream>>>(a, b, c, tiling);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }

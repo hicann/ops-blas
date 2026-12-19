@@ -50,8 +50,7 @@ inline bool IsComplexZero(const aclblasComplex& v) { return v.real == 0.0F && v.
 
 inline bool IsComplexOne(const aclblasComplex& v) { return v.real == 1.0F && v.imag == 0.0F; }
 
-inline void ComputeRangeScale(
-    const aclblasComplex& alphaVal, float& scaleDown, float& effAlphaRe, float& effAlphaIm)
+inline void ComputeRangeScale(const aclblasComplex& alphaVal, float& scaleDown, float& effAlphaRe, float& effAlphaIm)
 {
     const bool enable = (std::fabs(alphaVal.real) <= 1.0e30F && std::fabs(alphaVal.imag) <= 1.0e30F);
     scaleDown = enable ? CSYRKX_RANGE_SCALE_DOWN : 1.0F;
@@ -100,27 +99,24 @@ aclblasStatus_t ValidateCsyrkxEnumsAndDims(
     aclblasFillMode_t uplo, aclblasOperation_t trans, int n, int k, int lda, int ldb, int ldc,
     const aclblasComplex* alpha, const aclblasComplex* beta)
 {
-    CHECK_RET(
-        uplo == ACLBLAS_UPPER || uplo == ACLBLAS_LOWER,
-        OP_LOGE(OP_TAG, "uplo must be ACLBLAS_UPPER(121) or ACLBLAS_LOWER(122), got %d", static_cast<int>(uplo));
-        return ACLBLAS_STATUS_INVALID_ENUM);
-    CHECK_RET(
-        trans == ACLBLAS_OP_N || trans == ACLBLAS_OP_T || trans == ACLBLAS_OP_C,
-        OP_LOGE(OP_TAG, "trans must be N(111), T(112) or C(113), got %d", static_cast<int>(trans));
-        return ACLBLAS_STATUS_INVALID_ENUM);
+    CHECK_RET(uplo == ACLBLAS_UPPER || uplo == ACLBLAS_LOWER,
+              OP_LOGE(OP_TAG, "uplo must be ACLBLAS_UPPER(121) or ACLBLAS_LOWER(122), got %d", static_cast<int>(uplo));
+              return ACLBLAS_STATUS_INVALID_ENUM);
+    CHECK_RET(trans == ACLBLAS_OP_N || trans == ACLBLAS_OP_T || trans == ACLBLAS_OP_C,
+              OP_LOGE(OP_TAG, "trans must be N(111), T(112) or C(113), got %d", static_cast<int>(trans));
+              return ACLBLAS_STATUS_INVALID_ENUM);
     CHECK_RET(n >= 0, OP_LOGE(OP_TAG, "n must be >= 0, got %d", n); return ACLBLAS_STATUS_INVALID_VALUE);
     CHECK_RET(k >= 0, OP_LOGE(OP_TAG, "k must be >= 0, got %d", k); return ACLBLAS_STATUS_INVALID_VALUE);
 
     const int ldMin = (trans == ACLBLAS_OP_N) ? std::max(1, n) : std::max(1, k);
-    CHECK_RET(
-        lda >= ldMin, OP_LOGE(OP_TAG, "lda must be >= %d for trans=%d, got %d", ldMin, static_cast<int>(trans), lda);
-        return ACLBLAS_STATUS_INVALID_VALUE);
-    CHECK_RET(
-        ldb >= ldMin, OP_LOGE(OP_TAG, "ldb must be >= %d for trans=%d, got %d", ldMin, static_cast<int>(trans), ldb);
-        return ACLBLAS_STATUS_INVALID_VALUE);
-    CHECK_RET(
-        ldc >= std::max(1, n), OP_LOGE(OP_TAG, "ldc must be >= max(1,n)=%d, got %d", std::max(1, n), ldc);
-        return ACLBLAS_STATUS_INVALID_VALUE);
+    CHECK_RET(lda >= ldMin,
+              OP_LOGE(OP_TAG, "lda must be >= %d for trans=%d, got %d", ldMin, static_cast<int>(trans), lda);
+              return ACLBLAS_STATUS_INVALID_VALUE);
+    CHECK_RET(ldb >= ldMin,
+              OP_LOGE(OP_TAG, "ldb must be >= %d for trans=%d, got %d", ldMin, static_cast<int>(trans), ldb);
+              return ACLBLAS_STATUS_INVALID_VALUE);
+    CHECK_RET(ldc >= std::max(1, n), OP_LOGE(OP_TAG, "ldc must be >= max(1,n)=%d, got %d", std::max(1, n), ldc);
+              return ACLBLAS_STATUS_INVALID_VALUE);
 
     CHECK_RET(alpha != nullptr, OP_LOGE(OP_TAG, "alpha must not be nullptr"); return ACLBLAS_STATUS_INVALID_VALUE);
     CHECK_RET(beta != nullptr, OP_LOGE(OP_TAG, "beta must not be nullptr"); return ACLBLAS_STATUS_INVALID_VALUE);
@@ -218,7 +214,7 @@ inline CsyrkxCombineTilingData BuildCombineTiling(
     return combine;
 }
 
-void LaunchPhase0Pack(
+aclblasStatus_t LaunchPhase0Pack(
     const CsyrkxHostArgs& args, const CsyrkxCubePlan& plan, uint8_t* bufPA, uint8_t* bufQB, uint8_t* bufRB)
 {
     void* stream = args.h->stream;
@@ -229,12 +225,16 @@ void LaunchPhase0Pack(
         const uint64_t splitTasks64 = static_cast<uint64_t>(args.k) * 2U * chunksPerCol;
         const uint32_t splitBlocks =
             static_cast<uint32_t>(std::min<uint64_t>(args.aivCoreNum, std::max<uint64_t>(1U, splitTasks64)));
-        csyrkx_split_ab_kernel_do(splitBlocks, stream, AsMutBytes(args.A), AsMutBytes(args.B), bufPA, bufQB, bufRB,
-                                  split);
-        return;
+        const aclError err = csyrkx_split_ab_kernel_do(
+            splitBlocks, stream, AsMutBytes(args.A), AsMutBytes(args.B), bufPA, bufQB, bufRB, split);
+        if (err != ACL_SUCCESS) {
+            OP_LOGE(OP_TAG, "csyrkx_split_ab_kernel_do failed, err=%d", static_cast<int>(err));
+            return ACLBLAS_STATUS_EXECUTION_FAILED;
+        }
+        return ACLBLAS_STATUS_SUCCESS;
     }
     if (plan.kGemm == 0U) {
-        return;
+        return ACLBLAS_STATUS_SUCCESS;
     }
     const CsyrkxPackTABTilingData pack =
         BuildPackTABTiling(args.n, plan.nPad, args.k, plan.kGemm, args.lda, args.ldb, plan.skipPA, plan.scaleDown);
@@ -243,7 +243,13 @@ void LaunchPhase0Pack(
     const uint32_t colBatches = CeilDiv<uint32_t>(args.n, packBatchCols);
     const uint32_t packTasks = colBatches * (plan.skipPA ? 1U : 2U) + ((plan.nPad > args.n) ? 1U : 0U);
     const uint32_t packBlocks = std::min(args.aivCoreNum, std::max(1U, packTasks));
-    csyrkx_pack_ab_t_kernel_do(packBlocks, stream, AsMutBytes(args.A), AsMutBytes(args.B), bufPA, bufQB, bufRB, pack);
+    const aclError err = csyrkx_pack_ab_t_kernel_do(
+        packBlocks, stream, AsMutBytes(args.A), AsMutBytes(args.B), bufPA, bufQB, bufRB, pack);
+    if (err != ACL_SUCCESS) {
+        OP_LOGE(OP_TAG, "csyrkx_pack_ab_t_kernel_do failed, err=%d", static_cast<int>(err));
+        return ACLBLAS_STATUS_EXECUTION_FAILED;
+    }
+    return ACLBLAS_STATUS_SUCCESS;
 }
 
 CsyrkxCubePlan BuildCubePlan(const CsyrkxHostArgs& args)
@@ -264,7 +270,7 @@ CsyrkxCubePlan BuildCubePlan(const CsyrkxHostArgs& args)
     plan.useMixCombine = (!plan.useSmallTile) && (plan.kGemm <= plan.kChunk);
     plan.nPad = CeilAlign<uint32_t>(args.n, plan.useMixCombine ? 16U : CSYRKX_ALIGN_FLOATS);
     plan.skipPA = args.transposed && (!plan.useMixTransPack) && (args.n == plan.nPad) && (args.lda == args.k) &&
-        (plan.kGemm == args.k * 2U);
+                  (plan.kGemm == args.k * 2U);
     plan.packedCount = plan.skipPA ? 2U : CSYRKX_PACKED_COUNT;
     plan.packedLd = (args.transposed && !plan.useMixTransPack) ? plan.kGemm : plan.nPad;
     return plan;
@@ -279,15 +285,13 @@ bool ComputeMixWorkspaceLayout(
     const uint64_t perUnitRingBytes =
         static_cast<uint64_t>(CSYRKX_MIX_RING_SLOTS) * 2U * CSYRKX_MIX_TILE_FLOATS * sizeof(float);
     return CBlas3TryMulU64(plan.nPad, plan.kGemm, &packedBytes) &&
-        CBlas3TryMulU64(packedBytes, sizeof(float), &packedBytes) &&
-        CBlas3TryAlignGm(packedBytes, &packedStride) &&
-        CBlas3TryMulU64(packedStride, plan.packedCount, &packedTotal) &&
-        CBlas3TryMulU64(mixUnits, perUnitRingBytes, &ringBytes) &&
-        CBlas3TryAlignGm(ringBytes, &ringStride) &&
-        CBlas3TryAddU64(ringStride, packedTotal, &totalBytes);
+           CBlas3TryMulU64(packedBytes, sizeof(float), &packedBytes) && CBlas3TryAlignGm(packedBytes, &packedStride) &&
+           CBlas3TryMulU64(packedStride, plan.packedCount, &packedTotal) &&
+           CBlas3TryMulU64(mixUnits, perUnitRingBytes, &ringBytes) && CBlas3TryAlignGm(ringBytes, &ringStride) &&
+           CBlas3TryAddU64(ringStride, packedTotal, &totalBytes);
 }
 
-void DispatchMixFusedKernel(
+aclblasStatus_t DispatchMixFusedKernel(
     const CsyrkxHostArgs& args, const CsyrkxCubePlan& plan, uint32_t mixUnits, uint8_t* bufPA, uint8_t* bufQB,
     uint8_t* bufRB, uint8_t* ringBuf, const CBlas3GemmTilingData& gemm, const CsyrkxCombineTilingData& combine)
 {
@@ -295,21 +299,35 @@ void DispatchMixFusedKernel(
     uint8_t* ptrA = AsMutBytes(args.A);
     uint8_t* ptrB = AsMutBytes(args.B);
     uint8_t* ptrC = reinterpret_cast<uint8_t*>(args.C);
+    aclError err = ACL_SUCCESS;
     if (!args.transposed) {
         const CsyrkxSplitABTilingData split =
             BuildSplitABTiling(args.n, plan.nPad, args.k, args.lda, args.ldb, mixUnits * 2U, plan.scaleDown);
-        csyrkx_mix_fused_n_kernel_do(mixUnits, stream, ptrA, ptrB, bufPA, bufQB, bufRB, ringBuf, ptrC, split, gemm,
-                                     combine);
+        err = csyrkx_mix_fused_n_kernel_do(
+            mixUnits, stream, ptrA, ptrB, bufPA, bufQB, bufRB, ringBuf, ptrC, split, gemm, combine);
+        if (err != ACL_SUCCESS) {
+            OP_LOGE(OP_TAG, "csyrkx_mix_fused_n_kernel_do failed, err=%d", static_cast<int>(err));
+            return ACLBLAS_STATUS_EXECUTION_FAILED;
+        }
     } else if (plan.useMixTransPack) {
         CsyrkxTransPackTABTilingData tpack{args.n, plan.nPad, args.k, args.lda, args.ldb, plan.scaleDown};
-        csyrkx_mix_fused_t_trans_kernel_do(mixUnits, stream, ptrA, ptrB, bufPA, bufQB, bufRB, ringBuf, ptrC, tpack,
-                                           gemm, combine);
+        err = csyrkx_mix_fused_t_trans_kernel_do(
+            mixUnits, stream, ptrA, ptrB, bufPA, bufQB, bufRB, ringBuf, ptrC, tpack, gemm, combine);
+        if (err != ACL_SUCCESS) {
+            OP_LOGE(OP_TAG, "csyrkx_mix_fused_t_trans_kernel_do failed, err=%d", static_cast<int>(err));
+            return ACLBLAS_STATUS_EXECUTION_FAILED;
+        }
     } else {
         const CsyrkxPackTABTilingData pack =
             BuildPackTABTiling(args.n, plan.nPad, args.k, plan.kGemm, args.lda, args.ldb, plan.skipPA, plan.scaleDown);
-        csyrkx_mix_fused_t_kernel_do(mixUnits, stream, ptrA, ptrB, bufPA, bufQB, bufRB, ringBuf, ptrC, pack, gemm,
-                                     combine);
+        err = csyrkx_mix_fused_t_kernel_do(
+            mixUnits, stream, ptrA, ptrB, bufPA, bufQB, bufRB, ringBuf, ptrC, pack, gemm, combine);
+        if (err != ACL_SUCCESS) {
+            OP_LOGE(OP_TAG, "csyrkx_mix_fused_t_kernel_do failed, err=%d", static_cast<int>(err));
+            return ACLBLAS_STATUS_EXECUTION_FAILED;
+        }
     }
+    return ACLBLAS_STATUS_SUCCESS;
 }
 
 aclblasStatus_t RunMixFusedPipeline(const CsyrkxHostArgs& args, const CsyrkxCubePlan& plan, uint32_t aicCoreNum)
@@ -351,7 +369,41 @@ aclblasStatus_t RunMixFusedPipeline(const CsyrkxHostArgs& args, const CsyrkxCube
 
     const CsyrkxCombineTilingData combine =
         BuildCombineTiling(args, CBLAS3_TILE_N, false, plan.effAlphaRe, plan.effAlphaIm);
-    DispatchMixFusedKernel(args, plan, mixUnits, bufPA, bufQB, bufRB, ringBuf, gemm, combine);
+    return DispatchMixFusedKernel(args, plan, mixUnits, bufPA, bufQB, bufRB, ringBuf, gemm, combine);
+}
+
+aclblasStatus_t RunCsyrkxGemmChunks(
+    const CsyrkxCubePlan& plan, CBlas3GemmTilingData& gemm, uint32_t gemmBlocks, void* stream, uint8_t* bufPA,
+    uint8_t* bufQB, uint8_t* bufRB, const CBlas3Workspace& ws)
+{
+    for (uint32_t kBase = 0U; kBase < gemm.k; kBase += plan.kChunk) {
+        gemm.kBase = kBase;
+        gemm.kCount = std::min(plan.kChunk, gemm.k - kBase);
+        gemm.enAtomic = (kBase == 0U) ? 0U : 1U;
+        const aclError err = csyrkx_gemm_pair_kernel_do(
+            gemmBlocks, stream, bufPA, bufQB, bufRB, ws.temp[0], ws.temp[1], gemm, plan.useSmallTile);
+        if (err != ACL_SUCCESS) {
+            OP_LOGE(OP_TAG, "csyrkx_gemm_pair_kernel_do failed, err=%d", static_cast<int>(err));
+            return ACLBLAS_STATUS_EXECUTION_FAILED;
+        }
+    }
+    return ACLBLAS_STATUS_SUCCESS;
+}
+
+aclblasStatus_t RunCsyrkxPhase2Combine(
+    const CsyrkxHostArgs& args, const CsyrkxCubePlan& plan, const CBlas3Workspace& ws, void* stream)
+{
+    const CsyrkxCombineTilingData combine =
+        BuildCombineTiling(args, ws.tempLdc, false, plan.effAlphaRe, plan.effAlphaIm);
+    const CsyrkxDirectTilingData repairTiling = BuildDirectTiling(args);
+    const uint32_t combineBlocks = std::min(args.aivCoreNum, std::max(1U, args.n));
+    const aclError err = csyrkx_combine_kernel_do(
+        combineBlocks, stream, ws.temp[0], ws.temp[1], reinterpret_cast<uint8_t*>(args.C), AsMutBytes(args.A),
+        AsMutBytes(args.B), combine, repairTiling);
+    if (err != ACL_SUCCESS) {
+        OP_LOGE(OP_TAG, "csyrkx_combine_kernel_do failed, err=%d", static_cast<int>(err));
+        return ACLBLAS_STATUS_EXECUTION_FAILED;
+    }
     return ACLBLAS_STATUS_SUCCESS;
 }
 
@@ -374,7 +426,10 @@ aclblasStatus_t RunSplitPhaseCubePipeline(const CsyrkxHostArgs& args, const Csyr
     uint8_t* bufPA = plan.skipPA ? AsMutBytes(args.A) : ws.packed[0];
     uint8_t* bufQB = plan.skipPA ? ws.packed[0] : ws.packed[1];
     uint8_t* bufRB = plan.skipPA ? ws.packed[1] : ws.packed[2];
-    LaunchPhase0Pack(args, plan, bufPA, bufQB, bufRB);
+    const aclblasStatus_t packRet = LaunchPhase0Pack(args, plan, bufPA, bufQB, bufRB);
+    if (packRet != ACLBLAS_STATUS_SUCCESS) {
+        return packRet;
+    }
 
     const uint32_t tileM = plan.useSmallTile ? CSYRKX_SMALL_CUBE_TILE : CBLAS3_TILE_M;
     const uint32_t tileN = plan.useSmallTile ? CSYRKX_SMALL_CUBE_TILE : CBLAS3_TILE_N;
@@ -391,23 +446,12 @@ aclblasStatus_t RunSplitPhaseCubePipeline(const CsyrkxHostArgs& args, const Csyr
 
     const uint32_t triTiles = (gemm.mBlocks * (gemm.mBlocks + 1U)) / 2U;
     const uint32_t gemmBlocks = std::min(std::max(1U, triTiles * 2U), aicCoreNum);
-    void* stream = args.h->stream;
-    for (uint32_t kBase = 0U; kBase < gemm.k; kBase += plan.kChunk) {
-        gemm.kBase = kBase;
-        gemm.kCount = std::min(plan.kChunk, gemm.k - kBase);
-        gemm.enAtomic = (kBase == 0U) ? 0U : 1U;
-        csyrkx_gemm_pair_kernel_do(gemmBlocks, stream, bufPA, bufQB, bufRB, ws.temp[0], ws.temp[1], gemm,
-                                   plan.useSmallTile);
+    const aclblasStatus_t gemmRet =
+        RunCsyrkxGemmChunks(plan, gemm, gemmBlocks, args.h->stream, bufPA, bufQB, bufRB, ws);
+    if (gemmRet != ACLBLAS_STATUS_SUCCESS) {
+        return gemmRet;
     }
-
-    const CsyrkxCombineTilingData combine =
-        BuildCombineTiling(args, ws.tempLdc, false, plan.effAlphaRe, plan.effAlphaIm);
-    const CsyrkxDirectTilingData repairTiling = BuildDirectTiling(args);
-    const uint32_t combineBlocks = std::min(args.aivCoreNum, std::max(1U, args.n));
-    csyrkx_combine_kernel_do(
-        combineBlocks, stream, ws.temp[0], ws.temp[1], reinterpret_cast<uint8_t*>(args.C), AsMutBytes(args.A),
-        AsMutBytes(args.B), combine, repairTiling);
-    return ACLBLAS_STATUS_SUCCESS;
+    return RunCsyrkxPhase2Combine(args, plan, ws, args.h->stream);
 }
 
 aclblasStatus_t RunCubePipeline(const CsyrkxHostArgs& args)
@@ -443,19 +487,19 @@ bool ComputeDirectFixpipeWorkspace(
     uint64_t ringBytes = 0U;
     uint64_t abTotal = 0U;
     return CBlas3TryMulU64(kSlice, dfN2Pad, &aBytes) && CBlas3TryMulU64(aBytes, sizeof(float), &aBytes) &&
-        CBlas3TryAlignGm(aBytes, &aStride) && CBlas3TryMulU64(kSlice, dfNPad, &bBytes) &&
-        CBlas3TryMulU64(bBytes, sizeof(float), &bBytes) && CBlas3TryAlignGm(bBytes, &bStride) &&
-        CBlas3TryMulU64(aicCoreNum, perUnitRingBytes, &ringBytes) &&
-        CBlas3TryAddU64(ringBytes, extraFlagBytes, &ringBytes) && CBlas3TryAlignGm(ringBytes, &ringStride) &&
-        CBlas3TryAddU64(aStride, bStride, &abTotal) && CBlas3TryAddU64(abTotal, ringStride, &totalBytes);
+           CBlas3TryAlignGm(aBytes, &aStride) && CBlas3TryMulU64(kSlice, dfNPad, &bBytes) &&
+           CBlas3TryMulU64(bBytes, sizeof(float), &bBytes) && CBlas3TryAlignGm(bBytes, &bStride) &&
+           CBlas3TryMulU64(aicCoreNum, perUnitRingBytes, &ringBytes) &&
+           CBlas3TryAddU64(ringBytes, extraFlagBytes, &ringBytes) && CBlas3TryAlignGm(ringBytes, &ringStride) &&
+           CBlas3TryAddU64(aStride, bStride, &abTotal) && CBlas3TryAddU64(abTotal, ringStride, &totalBytes);
 }
 
 CsyrkxDirectFixpipeTilingData BuildDirectFixpipeTiling(
     const CsyrkxHostArgs& args, uint32_t kSlice, uint32_t dfNPad, uint32_t dfN2Pad, bool useWideRowTile)
 {
-    const bool enableScale = useWideRowTile
-        ? !(std::fabs(args.alphaVal.real) <= 1.0e4F && std::fabs(args.alphaVal.imag) <= 1.0e4F)
-        : (std::fabs(args.alphaVal.real) <= 1.0e30F && std::fabs(args.alphaVal.imag) <= 1.0e30F);
+    const bool enableScale = useWideRowTile ?
+                                 !(std::fabs(args.alphaVal.real) <= 1.0e4F && std::fabs(args.alphaVal.imag) <= 1.0e4F) :
+                                 (std::fabs(args.alphaVal.real) <= 1.0e30F && std::fabs(args.alphaVal.imag) <= 1.0e30F);
     CsyrkxDirectFixpipeTilingData df{};
     df.n = args.n;
     df.k = args.k;
@@ -479,9 +523,8 @@ aclblasStatus_t TryLaunchDirectFixpipePath(const CsyrkxHostArgs& args, bool& lau
 {
     launched = false;
     const bool useWideRowTile = (args.k <= 8U);
-    const uint32_t dfNPad = useWideRowTile
-        ? CeilAlign<uint32_t>(args.n, 64U)
-        : (CeilAlign<uint32_t>(args.n, CBLAS3_TILE_M) + 64U);
+    const uint32_t dfNPad =
+        useWideRowTile ? CeilAlign<uint32_t>(args.n, 64U) : (CeilAlign<uint32_t>(args.n, CBLAS3_TILE_M) + 64U);
     const uint32_t dfN2Pad = CeilAlign<uint32_t>(args.n * 2U, useWideRowTile ? 512U : CBLAS3_TILE_N);
     if (args.n <= CSYRKX_SMALL_CUBE_N_LIMIT || args.k > 32U || (!IsComplexOne(args.betaVal) && !args.isBetaZero) ||
         dfN2Pad > 65535U || dfNPad > 65535U) {
@@ -496,8 +539,9 @@ aclblasStatus_t TryLaunchDirectFixpipePath(const CsyrkxHostArgs& args, bool& lau
     uint64_t ringStride = 0U;
     uint64_t aStride = 0U;
     uint64_t totalBytes = 0U;
-    if (!ComputeDirectFixpipeWorkspace(kSlice, dfNPad, dfN2Pad, aicCoreNum, useWideRowTile, ringStride, aStride,
-                                       totalBytes)) {
+    const bool wsOk = ComputeDirectFixpipeWorkspace(
+        kSlice, dfNPad, dfN2Pad, aicCoreNum, useWideRowTile, ringStride, aStride, totalBytes);
+    if (!wsOk) {
         return ACLBLAS_STATUS_ALLOC_FAILED;
     }
     const aclblasStatus_t wsRet = EnsureDefaultWorkspace(args.h, static_cast<size_t>(totalBytes));
@@ -508,37 +552,55 @@ aclblasStatus_t TryLaunchDirectFixpipePath(const CsyrkxHostArgs& args, bool& lau
     uint8_t* aPacked = ringBuf + ringStride;
     uint8_t* bPacked = aPacked + aStride;
     const CsyrkxDirectFixpipeTilingData df = BuildDirectFixpipeTiling(args, kSlice, dfNPad, dfN2Pad, useWideRowTile);
-    csyrkx_direct_fixpipe_mix_kernel_do(aicCoreNum, args.h->stream, AsMutBytes(args.A), AsMutBytes(args.B), aPacked,
-                                        bPacked, ringBuf, reinterpret_cast<uint8_t*>(args.C), df);
+    const aclError err = csyrkx_direct_fixpipe_mix_kernel_do(
+        aicCoreNum, args.h->stream, AsMutBytes(args.A), AsMutBytes(args.B), aPacked, bPacked, ringBuf,
+        reinterpret_cast<uint8_t*>(args.C), df);
+    if (err != ACL_SUCCESS) {
+        OP_LOGE(OP_TAG, "csyrkx_direct_fixpipe_mix_kernel_do failed, err=%d", static_cast<int>(err));
+        return ACLBLAS_STATUS_EXECUTION_FAILED;
+    }
     launched = true;
     return ACLBLAS_STATUS_SUCCESS;
 }
 
-bool TryLaunchDirectAivPath(const CsyrkxHostArgs& args)
+aclblasStatus_t TryLaunchDirectAivPath(const CsyrkxHostArgs& args, bool& launched)
 {
+    launched = false;
     void* stream = args.h->stream;
     if (args.n <= CSYRKX_TINY_N_LIMIT && args.k <= CSYRKX_TINY_K_LIMIT) {
         const CsyrkxDirectTilingData direct = BuildDirectTiling(args);
         const uint32_t blocks = std::min(args.aivCoreNum, std::max(1U, args.n));
-        csyrkx_tiny_kernel_do(blocks, stream, AsMutBytes(args.A), AsMutBytes(args.B),
-                              reinterpret_cast<uint8_t*>(args.C), direct);
-        return true;
+        const aclError err = csyrkx_tiny_kernel_do(
+            blocks, stream, AsMutBytes(args.A), AsMutBytes(args.B), reinterpret_cast<uint8_t*>(args.C), direct);
+        if (err != ACL_SUCCESS) {
+            OP_LOGE(OP_TAG, "csyrkx_tiny_kernel_do failed, err=%d", static_cast<int>(err));
+            return ACLBLAS_STATUS_EXECUTION_FAILED;
+        }
+        launched = true;
+        return ACLBLAS_STATUS_SUCCESS;
     }
     if (args.n <= CSYRKX_SKINNY_N_LIMIT || (args.n <= CSYRKX_TINY_N_LIMIT && args.k <= 384U)) {
         const CsyrkxDirectTilingData direct = BuildDirectTiling(args);
         const uint32_t numPairs = (args.n * (args.n + 1U)) / 2U;
         const uint32_t blocks = std::min(args.aivCoreNum, std::max(1U, numPairs));
-        csyrkx_skinny_n_kernel_do(blocks, stream, AsMutBytes(args.A), AsMutBytes(args.B),
-                                  reinterpret_cast<uint8_t*>(args.C), direct);
-        return true;
+        const aclError err = csyrkx_skinny_n_kernel_do(
+            blocks, stream, AsMutBytes(args.A), AsMutBytes(args.B), reinterpret_cast<uint8_t*>(args.C), direct);
+        if (err != ACL_SUCCESS) {
+            OP_LOGE(OP_TAG, "csyrkx_skinny_n_kernel_do failed, err=%d", static_cast<int>(err));
+            return ACLBLAS_STATUS_EXECUTION_FAILED;
+        }
+        launched = true;
+        return ACLBLAS_STATUS_SUCCESS;
     }
-    return false;
+    return ACLBLAS_STATUS_SUCCESS;
 }
 
 aclblasStatus_t DispatchNonScaleCsyrkx(const CsyrkxHostArgs& args)
 {
-    if (TryLaunchDirectAivPath(args)) {
-        return ACLBLAS_STATUS_SUCCESS;
+    bool launchedAiv = false;
+    const aclblasStatus_t aivSt = TryLaunchDirectAivPath(args, launchedAiv);
+    if (aivSt != ACLBLAS_STATUS_SUCCESS || launchedAiv) {
+        return aivSt;
     }
     bool launchedDf = false;
     const aclblasStatus_t dfSt = TryLaunchDirectFixpipePath(args, launchedDf);
@@ -547,8 +609,13 @@ aclblasStatus_t DispatchNonScaleCsyrkx(const CsyrkxHostArgs& args)
     }
     if (args.k <= CSYRKX_BRCB_LOW_K_LIMIT) {
         const CsyrkxDirectTilingData direct = BuildDirectTiling(args);
-        csyrkx_brcb_low_k_kernel_do(args.aivCoreNum, args.h->stream, AsMutBytes(args.A), AsMutBytes(args.B),
-                                    reinterpret_cast<uint8_t*>(args.C), direct);
+        const aclError err = csyrkx_brcb_low_k_kernel_do(
+            args.aivCoreNum, args.h->stream, AsMutBytes(args.A), AsMutBytes(args.B), reinterpret_cast<uint8_t*>(args.C),
+            direct);
+        if (err != ACL_SUCCESS) {
+            OP_LOGE(OP_TAG, "csyrkx_brcb_low_k_kernel_do failed, err=%d", static_cast<int>(err));
+            return ACLBLAS_STATUS_EXECUTION_FAILED;
+        }
         return ACLBLAS_STATUS_SUCCESS;
     }
     return RunCubePipeline(args);
@@ -582,16 +649,19 @@ aclblasStatus_t LaunchCsyrkxKernel(
         OP_LOGE(OP_TAG, "GetAivCoreCount returned 0");
         return ACLBLAS_STATUS_INTERNAL_ERROR;
     }
-    const CsyrkxHostArgs args{
-        h, uplo, (trans != ACLBLAS_OP_N), n, k, A, lda, B, ldb, C, ldc, alphaVal, betaVal, IsComplexZero(betaVal),
-        aivCoreNum};
+    const CsyrkxHostArgs args{h,        uplo,    (trans != ACLBLAS_OP_N), n,         k, A, lda, B, ldb, C, ldc,
+                              alphaVal, betaVal, IsComplexZero(betaVal),  aivCoreNum};
     if (skipAlpha) {
         const CsyrkxCombineTilingData combine = BuildCombineTiling(args, 0U, true, 0.0F, 0.0F);
         const CsyrkxDirectTilingData repairTiling = BuildDirectTiling(args);
         const uint32_t combineBlocks = std::min(aivCoreNum, std::max(1U, n));
-        csyrkx_combine_kernel_do(
+        const aclError err = csyrkx_combine_kernel_do(
             combineBlocks, h->stream, nullptr, nullptr, reinterpret_cast<uint8_t*>(C), nullptr, nullptr, combine,
             repairTiling);
+        if (err != ACL_SUCCESS) {
+            OP_LOGE(OP_TAG, "csyrkx_combine_kernel_do failed, err=%d", static_cast<int>(err));
+            return ACLBLAS_STATUS_EXECUTION_FAILED;
+        }
         return ACLBLAS_STATUS_SUCCESS;
     }
     return DispatchNonScaleCsyrkx(args);

@@ -13,6 +13,7 @@
  * \brief aclblasCsyrkx Cube Phase 0/1/2 and Fused MIX kernels for Atlas A2/A3 (arch22).
  */
 
+#include "csyrkx_kernel.h"
 #include "csyrkx_kernel_common.h"
 
 using namespace AscendC;
@@ -23,9 +24,9 @@ namespace {
 //  Fused MIX (1 AIC : 2 AIV) Direct Low-K & Matmul AIC Helpers
 // ============================================================================
 __aicore__ inline void IssueDirectLowKLoadL1(
-    uint32_t l1Slot, const cblas3::GemmTile& tile, uint32_t kSlice, uint32_t packedLd,
-    const LocalTensor<float>& qbDst, const LocalTensor<float>& rbDst, const LocalTensor<float>& paDst,
-    const GlobalTensor<float>& qbGm, const GlobalTensor<float>& rbGm, const GlobalTensor<float>& paGm)
+    uint32_t l1Slot, const cblas3::GemmTile& tile, uint32_t kSlice, uint32_t packedLd, const LocalTensor<float>& qbDst,
+    const LocalTensor<float>& rbDst, const LocalTensor<float>& paDst, const GlobalTensor<float>& qbGm,
+    const GlobalTensor<float>& rbGm, const GlobalTensor<float>& paGm)
 {
     const event_t ev = (l1Slot == 0U) ? EVENT_ID0 : EVENT_ID1;
     WaitFlag<HardEvent::MTE1_MTE2>(ev);
@@ -138,8 +139,7 @@ __aicore__ inline void RunDirectLowKMmadPair(
 __aicore__ inline void StoreDirectLowKFixpipePair(
     const DirectLowKAicBufs& b, __gm__ float* ringBase, uint32_t unit, uint16_t slot, uint32_t m, uint32_t n)
 {
-    const uint64_t slotBase =
-        static_cast<uint64_t>(unit * CSYRKX_MIX_RING_SLOTS + slot) * 2U * CSYRKX_MIX_TILE_FLOATS;
+    const uint64_t slotBase = static_cast<uint64_t>(unit * CSYRKX_MIX_RING_SLOTS + slot) * 2U * CSYRKX_MIX_TILE_FLOATS;
     GlobalTensor<float> cPr;
     GlobalTensor<float> cPi;
     cPr.SetGlobalBuffer(ringBase + slotBase, CSYRKX_MIX_TILE_FLOATS);
@@ -366,8 +366,7 @@ __aicore__ inline void IssueMixRect2DLoad(
     if (ctx.applyBeta) {
         const uint64_t cOff =
             (static_cast<uint64_t>(colBase + job.c0) * comb.ldc + (rowBase + job.r0)) * cblas3::COMPLEX_ELENUM;
-        const uint32_t cGap =
-            (comb.ldc - job.rectRows) * cblas3::COMPLEX_ELENUM * static_cast<uint32_t>(sizeof(float));
+        const uint32_t cGap = (comb.ldc - job.rectRows) * cblas3::COMPLEX_ELENUM * static_cast<uint32_t>(sizeof(float));
         DataCopyExtParams cP{
             static_cast<uint16_t>(job.bCols),
             job.rectRows * cblas3::COMPLEX_ELENUM * static_cast<uint32_t>(sizeof(float)), cGap, 0U, 0U};
@@ -461,9 +460,9 @@ __aicore__ inline bool InitRepairRefGm(
 // Marked noinline so hot Combine paths suffer zero code bloat or I-cache impact.
 __attribute__((noinline)) __aicore__ void RepairCombineNaNInUb(
     const LocalTensor<float>& cOut, const LocalTensor<float>& prBuf, const LocalTensor<float>& piBuf,
-    const LocalTensor<float>& stageBuf, const LocalTensor<float>& tmpA, const LocalTensor<float>& tmpB,
-    uint32_t elems, const CsyrkxCombineTilingData& comb, bool applyAlpha, const MixExtremeRepairRef* ref,
-    uint32_t col0, uint32_t row0, uint32_t colStride, uint32_t validRows)
+    const LocalTensor<float>& stageBuf, const LocalTensor<float>& tmpA, const LocalTensor<float>& tmpB, uint32_t elems,
+    const CsyrkxCombineTilingData& comb, bool applyAlpha, const MixExtremeRepairRef* ref, uint32_t col0, uint32_t row0,
+    uint32_t colStride, uint32_t validRows)
 {
     SetFlag<HardEvent::V_S>(EVENT_ID2);
     WaitFlag<HardEvent::V_S>(EVENT_ID2);
@@ -500,8 +499,8 @@ __attribute__((noinline)) __aicore__ void RepairCombineNaNInUb(
 __attribute__((noinline)) __aicore__ void RepairCombinePlanarNaNInUb(
     const LocalTensor<float>& crBuf, const LocalTensor<float>& ciBuf, const LocalTensor<float>& prBuf,
     const LocalTensor<float>& piBuf, const LocalTensor<float>& stageBuf, const LocalTensor<float>& tmpA,
-    const LocalTensor<float>& tmpB, uint32_t elems, const CsyrkxCombineTilingData& comb,
-    const MixExtremeRepairRef* ref, uint32_t colBase, uint32_t rowBase, uint32_t sub, bool isUpper)
+    const LocalTensor<float>& tmpB, uint32_t elems, const CsyrkxCombineTilingData& comb, const MixExtremeRepairRef* ref,
+    uint32_t colBase, uint32_t rowBase, uint32_t sub, bool isUpper)
 {
     SetFlag<HardEvent::V_S>(EVENT_ID2);
     WaitFlag<HardEvent::V_S>(EVENT_ID2);
@@ -579,8 +578,8 @@ __aicore__ inline void ComputeAndStoreMixRect2D(
         (static_cast<uint64_t>(colBase + job.c0) * comb.ldc + (rowBase + job.r0)) * cblas3::COMPLEX_ELENUM;
     const uint32_t cGap = (comb.ldc - job.rectRows) * cblas3::COMPLEX_ELENUM * static_cast<uint32_t>(sizeof(float));
     DataCopyExtParams outP{
-        static_cast<uint16_t>(job.bCols),
-        job.rectRows * cblas3::COMPLEX_ELENUM * static_cast<uint32_t>(sizeof(float)), 0U, cGap, 0U};
+        static_cast<uint16_t>(job.bCols), job.rectRows * cblas3::COMPLEX_ELENUM * static_cast<uint32_t>(sizeof(float)),
+        0U, cGap, 0U};
     DataCopyPad(ctx.cGm[cOff], ctx.cOut[cur], outP);
     SetFlag<HardEvent::MTE3_V>(ev);
     vWaitMte3[cur] = true;
@@ -808,8 +807,8 @@ __aicore__ inline void ComputeMixDiagCornerBeta(
         false);
     if (ctx.applyBeta) {
         ApplyBetaFromLoadedStage(
-            ctx.stage[s], ctx.cr[s], ctx.ci[s], ctx.tmpA, ctx.tmpB, ctx.interleaveTmp,
-            ctx.interleaveTmp[COMBINE_CHUNK], cornerElems, comb.betaRe, comb.betaIm);
+            ctx.stage[s], ctx.cr[s], ctx.ci[s], ctx.tmpA, ctx.tmpB, ctx.interleaveTmp, ctx.interleaveTmp[COMBINE_CHUNK],
+            cornerElems, comb.betaRe, comb.betaIm);
     }
     constexpr uint32_t fCorner = cornerElems * cblas3::COMPLEX_ELENUM;
     Abs(ctx.tmpA, ctx.cr[s], cornerElems);
@@ -861,9 +860,8 @@ __aicore__ inline void MixCombineDiagCorners(
         for (uint32_t dc = 0U; dc < 8U; ++dc) {
             const uint32_t len = isUpper ? (dc + 1U) : (8U - dc);
             const uint32_t rStart = isUpper ? 0U : dc;
-            const uint64_t cOff =
-                (static_cast<uint64_t>(colBase + dOff + dc) * comb.ldc + (rowBase + dOff + rStart)) *
-                cblas3::COMPLEX_ELENUM;
+            const uint64_t cOff = (static_cast<uint64_t>(colBase + dOff + dc) * comb.ldc + (rowBase + dOff + rStart)) *
+                                  cblas3::COMPLEX_ELENUM;
             DataCopyExtParams cP{1U, len * cblas3::COMPLEX_ELENUM * static_cast<uint32_t>(sizeof(float)), 0U, 0U, 0U};
             DataCopyPad(ctx.cGm[cOff], ctx.cOut[s][(k * 64U + dc * 8U) * cblas3::COMPLEX_ELENUM], cP);
         }
@@ -958,8 +956,7 @@ __aicore__ inline void MixCombineOneTile(
     if (validCols == 0U || validRows == 0U) {
         return;
     }
-    const uint64_t slotBase =
-        static_cast<uint64_t>(unit * CSYRKX_MIX_RING_SLOTS + slot) * 2U * CSYRKX_MIX_TILE_FLOATS;
+    const uint64_t slotBase = static_cast<uint64_t>(unit * CSYRKX_MIX_RING_SLOTS + slot) * 2U * CSYRKX_MIX_TILE_FLOATS;
     GlobalTensor<float> slotPrGm;
     GlobalTensor<float> slotPiGm;
     slotPrGm.SetGlobalBuffer(ringBase + slotBase, CSYRKX_MIX_TILE_FLOATS);
@@ -1000,9 +997,11 @@ __aicore__ inline void MixCombineAivBody(
     CsyrkxCombineCtx ctx;
     InitCombineCtxFromSlab(ub, ctx, nullptr, nullptr, c, comb, !isUpper);
 
-    const bool canBatch2D = (comb.ldc >= CBLAS3_TILE_N) &&
+    const bool canBatch2D =
+        (comb.ldc >= CBLAS3_TILE_N) &&
         (static_cast<uint64_t>(comb.ldc - CBLAS3_TILE_N) * cblas3::COMPLEX_ELENUM * sizeof(float) <= MAX_2D_SRC_STRIDE);
-    const bool canBatch2DRect = (comb.ldc >= 1U) &&
+    const bool canBatch2DRect =
+        (comb.ldc >= 1U) &&
         (static_cast<uint64_t>(comb.ldc - 1U) * cblas3::COMPLEX_ELENUM * sizeof(float) <= MAX_2D_SRC_STRIDE);
 
     MixCombineState st{{false, false}, {false, false}, 0U, {false, 0U, 0U, 0.0F}};
@@ -1040,8 +1039,8 @@ __aicore__ inline void StoreSplitPlanes(
 }
 
 __aicore__ inline void ScaleOrNegatePlanes(
-    const LocalTensor<float>& re, const LocalTensor<float>& im, const LocalTensor<float>& negIm, uint32_t len,
-    bool isB, bool doScaleA, float scaleDown)
+    const LocalTensor<float>& re, const LocalTensor<float>& im, const LocalTensor<float>& negIm, uint32_t len, bool isB,
+    bool doScaleA, float scaleDown)
 {
     if (!isB && doScaleA) {
         Muls(re, re, scaleDown, len);
@@ -1322,9 +1321,8 @@ __aicore__ inline void PackTABTask(
     const uint64_t dstColOff = static_cast<uint64_t>(col0) * tiling.k2Pad;
     for (uint32_t fOff = 0U; fOff < tiling.k2Pad; fOff += bufN) {
         const uint32_t writeFloats = (fOff + bufN > tiling.k2Pad) ? (tiling.k2Pad - fOff) : bufN;
-        const uint32_t validFloats = (fOff < k2Logical)
-            ? ((fOff + writeFloats > k2Logical) ? (k2Logical - fOff) : writeFloats)
-            : 0U;
+        const uint32_t validFloats =
+            (fOff < k2Logical) ? ((fOff + writeFloats > k2Logical) ? (k2Logical - fOff) : writeFloats) : 0U;
         if (validFloats > 0U) {
             const uint32_t rightPad = writeFloats - validFloats;
             DataCopyPadExtParams<float> padParams{rightPad > 0U, 0U, static_cast<uint8_t>(rightPad), 0.0F};
@@ -1448,8 +1446,8 @@ __aicore__ inline void StoreTransPackTile(
     DataCopyExtParams outP{1U, padCols * static_cast<uint32_t>(sizeof(float)), 0U, 0U, 0U};
     for (uint32_t p = 0U; p < kWrite; ++p) {
         const uint64_t pLo = dstLo + static_cast<uint64_t>(p) * rowStrideFloats;
-        StoreSplitPlanes(gm, pLo, pLo + tiling.nPad, re[p * TILE_COLS], im[p * TILE_COLS], negIm[p * TILE_COLS], outP,
-                         isB);
+        StoreSplitPlanes(
+            gm, pLo, pLo + tiling.nPad, re[p * TILE_COLS], im[p * TILE_COLS], negIm[p * TILE_COLS], outP, isB);
     }
 }
 
@@ -1524,8 +1522,8 @@ __aicore__ inline void TransPackTABBody(
 }
 
 __aicore__ inline void ZeroPackedTailRows(
-    GM_ADDR pa, GM_ADDR qb, GM_ADDR rb, uint32_t validKRows, uint32_t totalKRows, uint32_t rowStride,
-    uint32_t coreIdx, uint32_t coreNum, const LocalTensor<float>& ub)
+    GM_ADDR pa, GM_ADDR qb, GM_ADDR rb, uint32_t validKRows, uint32_t totalKRows, uint32_t rowStride, uint32_t coreIdx,
+    uint32_t coreNum, const LocalTensor<float>& ub)
 {
     if (totalKRows <= validKRows || rowStride == 0U || coreNum == 0U) {
         return;
@@ -1658,8 +1656,7 @@ __aicore__ inline void MixFusedEntryBody(
         const uint32_t aivNum = static_cast<uint32_t>(GetBlockNum()) * 2U;
         if constexpr (MODE == 0U) {
             SplitABBody(a, b, pa, qb, rb, packTiling, aivIdx, aivNum, ub);
-            ZeroPackedTailRows(
-                pa, qb, rb, packTiling.cols * 2U, gemmTiling.k, packTiling.rowsPad, aivIdx, aivNum, ub);
+            ZeroPackedTailRows(pa, qb, rb, packTiling.cols * 2U, gemmTiling.k, packTiling.rowsPad, aivIdx, aivNum, ub);
             FinishMixPhase0AndCombine(
                 ub, a, b, ringBuf, c, gemmTiling, combineTiling, packTiling.cols, packTiling.lda, packTiling.ldb, 0U,
                 packTiling.scaleDown);
@@ -1792,71 +1789,85 @@ extern "C" __global__ __aicore__ void csyrkx_combine_kernel(
     RunStandaloneCombineLoop(ctx, tiling, &repairRef, it, curJob, padParams);
 }
 
-void csyrkx_split_ab_kernel_do(
+aclError csyrkx_split_ab_kernel_do(
     uint32_t blockDim, void* stream, GM_ADDR a, GM_ADDR b, GM_ADDR pa, GM_ADDR qb, GM_ADDR rb,
     CsyrkxSplitABTilingData tiling)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     csyrkx_split_ab_kernel<<<blockDim, nullptr, stream>>>(a, b, pa, qb, rb, tiling);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }
 
-void csyrkx_pack_ab_t_kernel_do(
+aclError csyrkx_pack_ab_t_kernel_do(
     uint32_t blockDim, void* stream, GM_ADDR a, GM_ADDR b, GM_ADDR pa, GM_ADDR qb, GM_ADDR rb,
     CsyrkxPackTABTilingData tiling)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     csyrkx_pack_ab_t_kernel<<<blockDim, nullptr, stream>>>(a, b, pa, qb, rb, tiling);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }
 
-void csyrkx_mix_fused_n_kernel_do(
+aclError csyrkx_mix_fused_n_kernel_do(
     uint32_t blockDim, void* stream, GM_ADDR a, GM_ADDR b, GM_ADDR pa, GM_ADDR qb, GM_ADDR rb, GM_ADDR ringBuf,
     GM_ADDR c, CsyrkxSplitABTilingData splitTiling, CBlas3GemmTilingData gemmTiling,
     CsyrkxCombineTilingData combineTiling)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     csyrkx_mix_fused_n_kernel<<<blockDim, nullptr, stream>>>(
         a, b, pa, qb, rb, ringBuf, c, splitTiling, gemmTiling, combineTiling);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }
 
-void csyrkx_mix_fused_t_kernel_do(
+aclError csyrkx_mix_fused_t_kernel_do(
     uint32_t blockDim, void* stream, GM_ADDR a, GM_ADDR b, GM_ADDR pa, GM_ADDR qb, GM_ADDR rb, GM_ADDR ringBuf,
     GM_ADDR c, CsyrkxPackTABTilingData packTiling, CBlas3GemmTilingData gemmTiling,
     CsyrkxCombineTilingData combineTiling)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     csyrkx_mix_fused_t_kernel<<<blockDim, nullptr, stream>>>(
         a, b, pa, qb, rb, ringBuf, c, packTiling, gemmTiling, combineTiling);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }
 
-void csyrkx_mix_fused_t_trans_kernel_do(
+aclError csyrkx_mix_fused_t_trans_kernel_do(
     uint32_t blockDim, void* stream, GM_ADDR a, GM_ADDR b, GM_ADDR pa, GM_ADDR qb, GM_ADDR rb, GM_ADDR ringBuf,
     GM_ADDR c, CsyrkxTransPackTABTilingData packTiling, CBlas3GemmTilingData gemmTiling,
     CsyrkxCombineTilingData combineTiling)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     csyrkx_mix_fused_t_trans_kernel<<<blockDim, nullptr, stream>>>(
         a, b, pa, qb, rb, ringBuf, c, packTiling, gemmTiling, combineTiling);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }
 
-void csyrkx_gemm_pair_kernel_do(
+aclError csyrkx_gemm_pair_kernel_do(
     uint32_t blockDim, void* stream, GM_ADDR pa, GM_ADDR qb, GM_ADDR rb, GM_ADDR outR, GM_ADDR outI,
     CBlas3GemmTilingData tiling, bool useSmallTile)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     if (useSmallTile) {
         if (tiling.transMode == CBLAS3_GEMM_TRANS_RIGHT) {
             csyrkx_gemm_pair_tr_64<<<blockDim, nullptr, stream>>>(pa, qb, rb, outR, outI, tiling);
         } else {
             csyrkx_gemm_pair_tl_64<<<blockDim, nullptr, stream>>>(pa, qb, rb, outR, outI, tiling);
         }
-        return;
+        return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     }
     if (tiling.transMode == CBLAS3_GEMM_TRANS_RIGHT) {
         csyrkx_gemm_pair_tr_128<<<blockDim, nullptr, stream>>>(pa, qb, rb, outR, outI, tiling);
     } else {
         csyrkx_gemm_pair_tl_128<<<blockDim, nullptr, stream>>>(pa, qb, rb, outR, outI, tiling);
     }
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }
 
-void csyrkx_combine_kernel_do(
+aclError csyrkx_combine_kernel_do(
     uint32_t blockDim, void* stream, GM_ADDR pr, GM_ADDR pi, GM_ADDR c, GM_ADDR a, GM_ADDR b,
     CsyrkxCombineTilingData tiling, CsyrkxDirectTilingData repairTiling)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     csyrkx_combine_kernel<<<blockDim, nullptr, stream>>>(pr, pi, c, a, b, tiling, repairTiling);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }
 
 uint32_t csyrkx_gemm_single_k() { return cblas3::SINGLE_K; }
