@@ -559,9 +559,9 @@ aclblasStatus_t aclblasSspr(
 
 /**
  * Sspr2 alpha is a Host-memory pointer on both architectures; it is
- * dereferenced directly on the host side. On arch35 (Ascend 950PR/950DT) a
- * Device alpha pointer is rejected with ACLBLAS_STATUS_INVALID_VALUE by the
- * pointer-location check before any dereference.
+ * dereferenced directly on the host side. A Device alpha pointer is rejected
+ * with ACLBLAS_STATUS_INVALID_VALUE by the pointer-location check before any
+ * dereference (arch22 Atlas A2/A3 and arch35 Ascend 950PR/950DT alike).
  */
 aclblasStatus_t aclblasSspr2(
     aclblasHandle_t handle, aclblasFillMode_t uplo, int n, const float* alpha, const float* x, int incx, const float* y,

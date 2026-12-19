@@ -15,8 +15,10 @@
  *        Kernel-direct handle-style BLAS (no aclnn graph framework): parameter
  *        validation + no-op short-circuit + tiling computation + single AIV
  *        kernel launch on the handle stream. alpha is a HOST-memory pointer
- *        and is dereferenced directly (zero Device round trip); n = 0 and
- *        alpha = 0 are quick returns per Netlib sspr2.f and never launch.
+ *        and is dereferenced directly (zero Device round trip; a Device alpha
+ *        pointer is rejected by the pointer-location check before any
+ *        dereference); n = 0 and alpha = 0 are quick returns per Netlib
+ *        sspr2.f and never launch.
  *
  *        Validation order (order
  *        sensitive: n = 0 quick-returns BEFORE any pointer check; alpha is
@@ -31,10 +33,13 @@
  *          4. n == 0                                -> ACLBLAS_STATUS_SUCCESS
  *             (legal no-op, no launch, x/y/AP/alpha not referenced)
  *          5. alpha nullptr                         -> ACLBLAS_STATUS_INVALID_VALUE
- *          6. alpha == 0.0f                         -> ACLBLAS_STATUS_SUCCESS
+ *          6. alpha ptr location (issue #1890)      -> ACLBLAS_STATUS_INVALID_VALUE
+ *             (alpha is host memory per the API contract; a Device pointer is
+ *             rejected before any dereference, same guard as arch35)
+ *          7. alpha == 0.0f                         -> ACLBLAS_STATUS_SUCCESS
  *             (quick return, x/y/AP not referenced, AP unchanged, no launch)
- *          7. x/y/AP nullptr (n > 0, alpha != 0)    -> ACLBLAS_STATUS_INVALID_VALUE
- *          8. compute tiling, single launch         -> ACLBLAS_STATUS_SUCCESS
+ *          8. x/y/AP nullptr (n > 0, alpha != 0)    -> ACLBLAS_STATUS_INVALID_VALUE
+ *          9. compute tiling, single launch         -> ACLBLAS_STATUS_SUCCESS
  *             (asynchronous; the caller synchronizes the stream before readback)
  *        Note: the handle-style API receives raw device pointers without shape
  *        metadata, so a packed-length-vs-n check cannot be performed here;
@@ -84,23 +89,20 @@ static const uint8_t SSPR2_PACK_MODE_DEFAULT = 0;
 static bool Sspr2VecLenInBounds(int n, int inc)
 {
     const int64_t absInc = (inc < 0) ? -static_cast<int64_t>(inc) : static_cast<int64_t>(inc);
-    return 1LL + (static_cast<int64_t>(n) - 1LL) * absInc <=
-        static_cast<int64_t>(SSPR2_ARCH22_MAX_VEC_LEN);
+    return 1LL + (static_cast<int64_t>(n) - 1LL) * absInc <= static_cast<int64_t>(SSPR2_ARCH22_MAX_VEC_LEN);
 }
 
 // Steps 2-3 of the validation order: enum and value-range checks only (no
 // pointer dereference; safe for any n including n == 0 and n < 0).
 static aclblasStatus_t ValidateSspr2ValueParams(aclblasFillMode_t uplo, int n, int incx, int incy)
 {
-    CHECK_RET(
-        uplo == ACLBLAS_UPPER || uplo == ACLBLAS_LOWER,
-        OP_LOGE(OP_TAG, "uplo must be ACLBLAS_UPPER(121) or ACLBLAS_LOWER(122), got %d", static_cast<int>(uplo));
-        return ACLBLAS_STATUS_INVALID_ENUM);
+    CHECK_RET(uplo == ACLBLAS_UPPER || uplo == ACLBLAS_LOWER,
+              OP_LOGE(OP_TAG, "uplo must be ACLBLAS_UPPER(121) or ACLBLAS_LOWER(122), got %d", static_cast<int>(uplo));
+              return ACLBLAS_STATUS_INVALID_ENUM);
     CHECK_RET(n >= 0, OP_LOGE(OP_TAG, "n must be >= 0, got %d", n); return ACLBLAS_STATUS_INVALID_VALUE);
-    CHECK_RET(
-        n <= static_cast<int>(SSPR2_ARCH22_MAX_N),
-        OP_LOGE(OP_TAG, "n must be <= %u (spec shape_constraints), got %d", SSPR2_ARCH22_MAX_N, n);
-        return ACLBLAS_STATUS_INVALID_VALUE);
+    CHECK_RET(n <= static_cast<int>(SSPR2_ARCH22_MAX_N),
+              OP_LOGE(OP_TAG, "n must be <= %u (spec shape_constraints), got %d", SSPR2_ARCH22_MAX_N, n);
+              return ACLBLAS_STATUS_INVALID_VALUE);
     CHECK_RET(incx != 0, OP_LOGE(OP_TAG, "incx must not be zero"); return ACLBLAS_STATUS_INVALID_VALUE);
     CHECK_RET(incy != 0, OP_LOGE(OP_TAG, "incy must not be zero"); return ACLBLAS_STATUS_INVALID_VALUE);
     CHECK_RET(incx != INT_MIN, OP_LOGE(OP_TAG, "incx must not be INT_MIN"); return ACLBLAS_STATUS_INVALID_VALUE);
@@ -109,13 +111,11 @@ static aclblasStatus_t ValidateSspr2ValueParams(aclblasFillMode_t uplo, int n, i
     // 12288 per vector. n == 0 passes for any |inc| (formula <= 12288),
     // keeping the no-op semantics below intact.
     CHECK_RET(Sspr2VecLenInBounds(n, incx),
-        OP_LOGE(OP_TAG, "1+(n-1)*|incx| must be <= %u (spec shape_constraints), n=%d incx=%d",
-            SSPR2_ARCH22_MAX_VEC_LEN, n, incx);
-        return ACLBLAS_STATUS_INVALID_VALUE);
+              OP_LOGE(OP_TAG, "1+(n-1)*|incx| must be <= %u (spec), n=%d incx=%d", SSPR2_ARCH22_MAX_VEC_LEN, n, incx);
+              return ACLBLAS_STATUS_INVALID_VALUE);
     CHECK_RET(Sspr2VecLenInBounds(n, incy),
-        OP_LOGE(OP_TAG, "1+(n-1)*|incy| must be <= %u (spec shape_constraints), n=%d incy=%d",
-            SSPR2_ARCH22_MAX_VEC_LEN, n, incy);
-        return ACLBLAS_STATUS_INVALID_VALUE);
+              OP_LOGE(OP_TAG, "1+(n-1)*|incy| must be <= %u (spec), n=%d incy=%d", SSPR2_ARCH22_MAX_VEC_LEN, n, incy);
+              return ACLBLAS_STATUS_INVALID_VALUE);
     return ACLBLAS_STATUS_SUCCESS;
 }
 
@@ -123,8 +123,7 @@ static aclblasStatus_t ValidateSspr2ValueParams(aclblasFillMode_t uplo, int n, i
 // n > 0; alpha is dereferenced right after this check).
 static aclblasStatus_t ValidateSspr2AlphaPtr(const float* alpha)
 {
-    CHECK_RET(alpha != nullptr, OP_LOGE(OP_TAG, "alpha must not be nullptr");
-        return ACLBLAS_STATUS_INVALID_VALUE);
+    CHECK_RET(alpha != nullptr, OP_LOGE(OP_TAG, "alpha must not be nullptr"); return ACLBLAS_STATUS_INVALID_VALUE);
     return ACLBLAS_STATUS_SUCCESS;
 }
 
@@ -191,8 +190,8 @@ static Sspr2TilingData CalSspr2TilingData(int n, aclblasFillMode_t uplo, float a
 }
 
 extern "C" aclblasStatus_t aclblasSspr2(
-    aclblasHandle_t handle, aclblasFillMode_t uplo, int n, const float* alpha, const float* x, int incx,
-    const float* y, int incy, float* AP)
+    aclblasHandle_t handle, aclblasFillMode_t uplo, int n, const float* alpha, const float* x, int incx, const float* y,
+    int incy, float* AP)
 {
     // 1. handle (first check)
     if (handle == nullptr) {
@@ -218,14 +217,28 @@ extern "C" aclblasStatus_t aclblasSspr2(
         return st;
     }
 
-    // 6. alpha == 0 quick return BEFORE any x/y/AP pointer check: x/y/AP not
+    // 6. alpha pointer location (issue #1890): alpha is host memory per the
+    // API contract; a Device pointer must not be dereferenced on the host, so
+    // it is rejected with an explicit error code before any dereference
+    // (same guard as the arch35 host path).
+    bool alphaIsDevice = false;
+    st = CheckPtrLocation(alpha, &alphaIsDevice);
+    if (st != ACLBLAS_STATUS_SUCCESS) {
+        return st;
+    }
+    if (alphaIsDevice) {
+        OP_LOGE(OP_TAG, "arch22 alpha supports host pointer only");
+        return ACLBLAS_STATUS_INVALID_VALUE;
+    }
+
+    // 7. alpha == 0 quick return BEFORE any x/y/AP pointer check: x/y/AP not
     // referenced, AP unchanged, no launch (alpha == 0 is a no-op that never
     // references x/y/AP).
     if (*alpha == 0.0f) {
         return ACLBLAS_STATUS_SUCCESS;
     }
 
-    // 7. x/y/AP nullptr checks (only reached with n > 0 and alpha != 0).
+    // 8. x/y/AP nullptr checks (only reached with n > 0 and alpha != 0).
     st = ValidateSspr2PtrParams(x, y, AP);
     if (st != ACLBLAS_STATUS_SUCCESS) {
         return st;
@@ -236,10 +249,9 @@ extern "C" aclblasStatus_t aclblasSspr2(
 
     Sspr2TilingData tiling = CalSspr2TilingData(n, uplo, *alpha, incx, incy);
 
-    // 8. single kernel launch (asynchronous; the caller synchronizes stream).
+    // 9. single kernel launch (asynchronous; the caller synchronizes stream).
     sspr2_kernel_do(
-        reinterpret_cast<GM_ADDR>(const_cast<float*>(x)),
-        reinterpret_cast<GM_ADDR>(const_cast<float*>(y)),
+        reinterpret_cast<GM_ADDR>(const_cast<float*>(x)), reinterpret_cast<GM_ADDR>(const_cast<float*>(y)),
         reinterpret_cast<GM_ADDR>(AP), tiling, tiling.usedCoreNum, stream);
 
     return ACLBLAS_STATUS_SUCCESS;
