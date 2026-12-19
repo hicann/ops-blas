@@ -186,6 +186,8 @@ def split_cases(rows):
     negatives = []
     row_by_name = {}
     for row in rows:
+        if None in row or None in row.values():
+            return None
         name = (row.get("case_name") or "").strip()
         if not name:
             continue
