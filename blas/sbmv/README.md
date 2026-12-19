@@ -300,10 +300,10 @@ aclblasStatus_t aclblasChbmv(aclblasHandle_t handle, aclblasFillMode_t uplo, int
 | alpha | 输入 | const aclblasComplex*（COMPLEX64） | 复数标量乘数，Host 内存 |
 | A | 输入 | const aclblasComplex*（COMPLEX64） | 厄米特带状矩阵，列主序带状紧凑存储，物理维度为 lda x n，对角线元素虚部假定为 0（不参与读取），未存储侧按共轭对称推断，Device 内存 |
 | lda | 输入 | int | 用于存储带状矩阵 A 的二维数组的主维，lda >= k + 1，Host 内存 |
-| x | 输入 | const aclblasComplex*（COMPLEX64） | 输入复数向量，逻辑长度为 n；n>0 时物理跨度至少为 `1 + (n-1)×|incx|` 个元素。负步长按反向逻辑顺序读取，参数指向物理缓冲区起始地址，Device 内存 |
+| x | 输入 | const aclblasComplex*（COMPLEX64） | 输入复数向量，逻辑长度为 n；n>0 时物理跨度至少为 `1 + (n-1)×abs(incx)` 个元素。负步长按反向逻辑顺序读取，参数指向物理缓冲区起始地址，Device 内存 |
 | incx | 输入 | int | x 中连续元素之间的步长，可为正或负但不能为 0；A2/A3 的额外限制见约束说明，Host 内存 |
 | beta | 输入 | const aclblasComplex*（COMPLEX64） | 复数标量乘数；当 beta == (0, 0) 时不读取 y 的输入值，Host 内存 |
-| y | 输入/输出 | aclblasComplex*（COMPLEX64） | 输入/输出复数向量，逻辑长度为 n；n>0 时物理跨度至少为 `1 + (n-1)×|incy|` 个元素。负步长按反向逻辑顺序读写，参数指向物理缓冲区起始地址，原地写回计算结果，Device 内存 |
+| y | 输入/输出 | aclblasComplex*（COMPLEX64） | 输入/输出复数向量，逻辑长度为 n；n>0 时物理跨度至少为 `1 + (n-1)×abs(incy)` 个元素。负步长按反向逻辑顺序读写，参数指向物理缓冲区起始地址，原地写回计算结果，Device 内存 |
 | incy | 输入 | int | y 中连续元素之间的步长，可为正或负但不能为 0；A2/A3 的额外限制见约束说明，Host 内存 |
 
 #### 带状存储格式
