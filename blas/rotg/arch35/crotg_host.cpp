@@ -58,6 +58,8 @@ static aclblasStatus_t CrotgCheckPtrLocation(const void* ptr, bool* isDevice)
 // Keep the combined norm scaled until restoring each output component; the
 // unscaled norm can exceed FLT_MAX even when the components of r are finite.
 // ==========================================================================
+static inline float CrotgHostRatio(float value, float scale) { return scale == 0.0f ? NAN : value / scale; }
+
 static void CrotgCpuCompute(aclblasComplex* a, aclblasComplex* b, float* c, aclblasComplex* s)
 {
     // Save inputs before macro writes back to a->real/a->imag
@@ -71,7 +73,7 @@ static void CrotgCpuCompute(aclblasComplex* a, aclblasComplex* b, float* c, aclb
     float si;
     float rr;
     float ri;
-    CROTG_ALGO(ar, ai, br, bi, &cr, &sr, &si, &rr, &ri);
+    CROTG_ALGO(CrotgHostRatio, ar, ai, br, bi, &cr, &sr, &si, &rr, &ri);
 
     // Write back: a overwritten with r, c is real, s is complex, b not overwritten
     a->real = rr;
@@ -105,8 +107,7 @@ static aclblasStatus_t ValidateCrotgParams(
 //   - All device -> device kernel
 //   - Mixed      -> ACLBLAS_STATUS_INVALID_VALUE
 // ==========================================================================
-aclblasStatus_t aclblasCrotg(
-    aclblasHandle_t handle, aclblasComplex* a, aclblasComplex* b, float* c, aclblasComplex* s)
+aclblasStatus_t aclblasCrotg(aclblasHandle_t handle, aclblasComplex* a, aclblasComplex* b, float* c, aclblasComplex* s)
 {
     aclblasStatus_t status = ValidateCrotgParams(handle, a, b, c, s);
     if (status != ACLBLAS_STATUS_SUCCESS) {
@@ -117,13 +118,15 @@ aclblasStatus_t aclblasCrotg(
     // Use a's location as reference and check b/c/s; fail-fast on the first mismatch.
     bool aDev = false;
     status = CrotgCheckPtrLocation(a, &aDev);
-    if (status != ACLBLAS_STATUS_SUCCESS) return status;
+    if (status != ACLBLAS_STATUS_SUCCESS)
+        return status;
 
     const char* aSide = aDev ? "dev" : "host";
     auto expectSameSide = [&](void* ptr, const char* name) -> aclblasStatus_t {
         bool dev = false;
         aclblasStatus_t st = CrotgCheckPtrLocation(ptr, &dev);
-        if (st != ACLBLAS_STATUS_SUCCESS) return st;
+        if (st != ACLBLAS_STATUS_SUCCESS)
+            return st;
         if (dev != aDev) {
             OP_LOGE("aclblasCrotg", "invalid parameter");
             return ACLBLAS_STATUS_INVALID_VALUE;
@@ -131,11 +134,14 @@ aclblasStatus_t aclblasCrotg(
         return ACLBLAS_STATUS_SUCCESS;
     };
     status = expectSameSide(b, "b");
-    if (status != ACLBLAS_STATUS_SUCCESS) return status;
+    if (status != ACLBLAS_STATUS_SUCCESS)
+        return status;
     status = expectSameSide(c, "c");
-    if (status != ACLBLAS_STATUS_SUCCESS) return status;
+    if (status != ACLBLAS_STATUS_SUCCESS)
+        return status;
     status = expectSameSide(s, "s");
-    if (status != ACLBLAS_STATUS_SUCCESS) return status;
+    if (status != ACLBLAS_STATUS_SUCCESS)
+        return status;
 
     // All pointers on the same side: all-host -> CPU compute, all-device -> kernel
     if (!aDev) {
@@ -145,10 +151,7 @@ aclblasStatus_t aclblasCrotg(
 
     OP_LOGI("aclblasCrotg", "launching kernel: blocks=1");
     crotg_kernel_do(
-        reinterpret_cast<uint8_t*>(a),
-        reinterpret_cast<uint8_t*>(b),
-        reinterpret_cast<uint8_t*>(c),
-        reinterpret_cast<uint8_t*>(s),
-        handle->stream);
+        reinterpret_cast<uint8_t*>(a), reinterpret_cast<uint8_t*>(b), reinterpret_cast<uint8_t*>(c),
+        reinterpret_cast<uint8_t*>(s), handle->stream);
     return ACLBLAS_STATUS_SUCCESS;
 }

@@ -17,6 +17,7 @@
 #include <memory>
 
 #include "fill.h"
+#include <limits>
 #include "verify.h"
 #include "blas_test.h"
 #include "csv_loader.h"
@@ -34,10 +35,11 @@ static void VerifyCrotgResult(float result, float golden, const std::string& cas
     EXPECT_TRUE(Verifier::verifyScalar(result, golden, cfg, caseName));
 }
 
+// Tiny scales must retain the phase and subnormal rotation coefficients.
 // A complex norm may overflow FP32 while every output component is finite.
 // Exercise both public API paths; compare components to the double golden
 // instead of computing an overflowing FP32 residual or skipping extreme inputs.
-TEST_F(CrotgArch35Test, FiniteComponentsWithLargeNorm)
+TEST_F(CrotgArch35Test, FiniteComponentsAtExtremeScales)
 {
     struct Scalars {
         aclblasComplex a;
@@ -47,13 +49,15 @@ TEST_F(CrotgArch35Test, FiniteComponentsWithLargeNorm)
     };
     void* storage = nullptr;
     ASSERT_EQ(aclrtMallocHost(&storage, sizeof(Scalars)), ACL_SUCCESS);
-    std::unique_ptr<Scalars, decltype(&aclrtFreeHost)> values(
-        static_cast<Scalars*>(storage), &aclrtFreeHost);
+    std::unique_ptr<Scalars, decltype(&aclrtFreeHost)> values(static_cast<Scalars*>(storage), &aclrtFreeHost);
+    constexpr float tiny = std::numeric_limits<float>::denorm_min();
     const aclblasComplex inputs[][2] = {
-        {{2e38f, 2e38f}, {2e38f, 2e38f}},
-        {{-2e38f, 2e38f}, {2e38f, -2e38f}},
-        {{3e38f, 3e38f}, {1.0f, -1.0f}},
-        {{3e38f, 3e38f}, {0.0f, 0.0f}},
+        {{0.0f, 0.0f}, {tiny, -tiny}},    {{0.0f, 0.0f}, {tiny, 1.0f}},
+        {{1.0f, 0.0f}, {tiny, 0.0f}},     {{2.0f, 0.0f}, {3.0f * tiny, 0.0f}},
+        {{tiny, tiny}, {1.0f, 0.0f}},     {{tiny, 0.0f}, {0.0f, -tiny}},
+        {{1.0f, 0.0f}, {tiny, tiny}},     {{1.0f, 1.0f}, {std::numeric_limits<float>::max(), 0.0f}},
+        {{2e38f, 2e38f}, {2e38f, 2e38f}}, {{-2e38f, 2e38f}, {2e38f, -2e38f}},
+        {{3e38f, 3e38f}, {1.0f, -1.0f}},  {{3e38f, 3e38f}, {0.0f, 0.0f}},
         {{0.0f, 0.0f}, {2e38f, 2e38f}},
     };
     for (const auto& input : inputs) {
@@ -64,14 +68,16 @@ TEST_F(CrotgArch35Test, FiniteComponentsWithLargeNorm)
             float goldenC = 0.0f;
             CrotgGoldenCompute(&goldenA, &goldenB, &goldenC, &goldenS);
             const auto compute = device ? aclblasCrotg_npu : aclblasCrotg;
-            ASSERT_EQ(compute(handle_, &values->a, &values->b, &values->c, &values->s),
-                      ACLBLAS_STATUS_SUCCESS);
-            const float actual[] = {values->a.real, values->a.imag, values->c,
-                                    values->s.real, values->s.imag};
+            ASSERT_EQ(compute(handle_, &values->a, &values->b, &values->c, &values->s), ACLBLAS_STATUS_SUCCESS);
+            const float actual[] = {values->a.real, values->a.imag, values->c, values->s.real, values->s.imag};
             const float expected[] = {goldenA.real, goldenA.imag, goldenC, goldenS.real, goldenS.imag};
             for (size_t i = 0; i < 5; ++i) {
                 ASSERT_TRUE(std::isfinite(actual[i])) << "component " << i;
-                VerifyCrotgResult(actual[i], expected[i], "large_norm_" + std::to_string(i));
+                if (expected[i] != 0.0f && std::abs(expected[i]) < std::numeric_limits<float>::min()) {
+                    EXPECT_NE(actual[i], 0.0f) << "component " << i;
+                    EXPECT_NEAR(actual[i], expected[i], 2.0f * tiny) << "component " << i;
+                }
+                VerifyCrotgResult(actual[i], expected[i], "extreme_scale_" + std::to_string(i));
             }
             if (!device) {
                 EXPECT_EQ(values->b.real, input[1].real);
@@ -82,21 +88,18 @@ TEST_F(CrotgArch35Test, FiniteComponentsWithLargeNorm)
 }
 
 // Check whether a float is inf or nan
-static inline bool IsInfOrNan(float v)
-{
-    return !std::isfinite(v);
-}
+static inline bool IsInfOrNan(float v) { return !std::isfinite(v); }
 
 // Mathematical property verification (orthonormality, rotation zeroing, norm preservation)
 // Input: outputs c/s/r and the original inputs a/b
-static void VerifyCrotgMathProps(float cr, float sr, float si, float rr, float ri,
-                                 float origAr, float origAi, float origBr, float origBi,
-                                 const std::string& caseName)
+static void VerifyCrotgMathProps(
+    float cr, float sr, float si, float rr, float ri, float origAr, float origAi, float origBr, float origBi,
+    const std::string& caseName)
 {
     // Skip mathematical property verification for cases with inf/nan
     // (design doc: expect SUCCESS without crash, properties not required)
-    if (IsInfOrNan(cr) || IsInfOrNan(sr) || IsInfOrNan(si) || IsInfOrNan(rr) || IsInfOrNan(ri) ||
-        IsInfOrNan(origAr) || IsInfOrNan(origAi) || IsInfOrNan(origBr) || IsInfOrNan(origBi)) {
+    if (IsInfOrNan(cr) || IsInfOrNan(sr) || IsInfOrNan(si) || IsInfOrNan(rr) || IsInfOrNan(ri) || IsInfOrNan(origAr) ||
+        IsInfOrNan(origAi) || IsInfOrNan(origBr) || IsInfOrNan(origBi)) {
         return;
     }
 
@@ -192,18 +195,18 @@ TEST_F(CrotgArch35Test, MixedHostDevicePointers)
     void* aDev = nullptr;
     ASSERT_EQ(aclrtMalloc(&aDev, sizeof(aclblasComplex), ACL_MEM_MALLOC_HUGE_FIRST), ACL_SUCCESS);
 
-    aclblasStatus_t ret = aclblasCrotg(
-        CrotgArch35Test::handle_, static_cast<aclblasComplex*>(aDev), &bHost, &cHost, &sHost);
+    aclblasStatus_t ret =
+        aclblasCrotg(CrotgArch35Test::handle_, static_cast<aclblasComplex*>(aDev), &bHost, &cHost, &sHost);
     EXPECT_EQ(ret, ACLBLAS_STATUS_INVALID_VALUE);
 
-    if (aDev) aclrtFree(aDev);
+    if (aDev)
+        aclrtFree(aDev);
 }
 
 // --- CSV-driven functional tests ---
 
 INSTANTIATE_TEST_SUITE_P(
-    Crotg, CrotgArch35Test,
-    ::testing::ValuesIn(GetCasesFromCsv<CrotgParam>(ReplaceFileExtension2Csv(__FILE__))),
+    Crotg, CrotgArch35Test, ::testing::ValuesIn(GetCasesFromCsv<CrotgParam>(ReplaceFileExtension2Csv(__FILE__))),
     PrintCaseInfoString<CrotgParam>);
 
 // CSV-driven: all-device path (via NPU wrapper) - accuracy verification
@@ -243,8 +246,9 @@ TEST_P(CrotgArch35Test, CsvDrivenDevice)
     VerifyCrotgResult(sHost.imag, goldenS.imag, p.caseName + "_s_imag");
 
     // Mathematical property verification (substitute original inputs)
-    VerifyCrotgMathProps(cHost, sHost.real, sHost.imag, aHost.real, aHost.imag,
-                         p.a.real, p.a.imag, p.b.real, p.b.imag, p.caseName + "_dev");
+    VerifyCrotgMathProps(
+        cHost, sHost.real, sHost.imag, aHost.real, aHost.imag, p.a.real, p.a.imag, p.b.real, p.b.imag,
+        p.caseName + "_dev");
 }
 
 // CSV-driven: all-host path (aclrtMallocHost pinned memory, direct call) - accuracy verification
@@ -252,10 +256,10 @@ TEST_P(CrotgArch35Test, CsvDrivenHost)
 {
     const auto& p = GetParam();
 
-    aclblasComplex *aMem = nullptr;
-    aclblasComplex *bMem = nullptr;
-    float *cMem = nullptr;
-    aclblasComplex *sMem = nullptr;
+    aclblasComplex* aMem = nullptr;
+    aclblasComplex* bMem = nullptr;
+    float* cMem = nullptr;
+    aclblasComplex* sMem = nullptr;
 
     ASSERT_EQ(aclrtMallocHost(reinterpret_cast<void**>(&aMem), sizeof(aclblasComplex)), ACL_SUCCESS);
     ASSERT_EQ(aclrtMallocHost(reinterpret_cast<void**>(&bMem), sizeof(aclblasComplex)), ACL_SUCCESS);
@@ -278,8 +282,8 @@ TEST_P(CrotgArch35Test, CsvDrivenHost)
     aclblasComplex goldenS{0.0f, 0.0f};
     bool allValid = !p.aIsNull && !p.bIsNull && !p.cIsNull && !p.sIsNull;
     if (allValid) {
-        EXPECT_EQ(aclblasCrotg_cpu(CrotgArch35Test::handle_, &goldenA, &goldenB, &goldenC, &goldenS),
-                  ACLBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(
+            aclblasCrotg_cpu(CrotgArch35Test::handle_, &goldenA, &goldenB, &goldenC, &goldenS), ACLBLAS_STATUS_SUCCESS);
     }
 
     aclblasStatus_t ret = aclblasCrotg(CrotgArch35Test::handle_, a, b, c, s);
@@ -292,14 +296,18 @@ TEST_P(CrotgArch35Test, CsvDrivenHost)
         VerifyCrotgResult(s->real, goldenS.real, p.caseName + "_host_s_real");
         VerifyCrotgResult(s->imag, goldenS.imag, p.caseName + "_host_s_imag");
 
-        VerifyCrotgMathProps(*c, s->real, s->imag, a->real, a->imag,
-                             p.a.real, p.a.imag, p.b.real, p.b.imag, p.caseName + "_host");
+        VerifyCrotgMathProps(
+            *c, s->real, s->imag, a->real, a->imag, p.a.real, p.a.imag, p.b.real, p.b.imag, p.caseName + "_host");
     }
 
-    if (aMem) aclrtFreeHost(aMem);
-    if (bMem) aclrtFreeHost(bMem);
-    if (cMem) aclrtFreeHost(cMem);
-    if (sMem) aclrtFreeHost(sMem);
+    if (aMem)
+        aclrtFreeHost(aMem);
+    if (bMem)
+        aclrtFreeHost(bMem);
+    if (cMem)
+        aclrtFreeHost(cMem);
+    if (sMem)
+        aclrtFreeHost(sMem);
 }
 
 // RAII device buffers for crotg perf test (4 scalars: a, b, c, s)
@@ -310,25 +318,28 @@ struct CrotgDevBuffers {
     void* s = nullptr;
     bool Init(size_t cBytes, size_t fBytes)
     {
-        return aclrtMalloc(&a, cBytes, ACL_MEM_MALLOC_HUGE_FIRST) == ACL_SUCCESS
-            && aclrtMalloc(&b, cBytes, ACL_MEM_MALLOC_HUGE_FIRST) == ACL_SUCCESS
-            && aclrtMalloc(&c, fBytes, ACL_MEM_MALLOC_HUGE_FIRST) == ACL_SUCCESS
-            && aclrtMalloc(&s, cBytes, ACL_MEM_MALLOC_HUGE_FIRST) == ACL_SUCCESS;
+        return aclrtMalloc(&a, cBytes, ACL_MEM_MALLOC_HUGE_FIRST) == ACL_SUCCESS &&
+               aclrtMalloc(&b, cBytes, ACL_MEM_MALLOC_HUGE_FIRST) == ACL_SUCCESS &&
+               aclrtMalloc(&c, fBytes, ACL_MEM_MALLOC_HUGE_FIRST) == ACL_SUCCESS &&
+               aclrtMalloc(&s, cBytes, ACL_MEM_MALLOC_HUGE_FIRST) == ACL_SUCCESS;
     }
     ~CrotgDevBuffers()
     {
-        if (a) aclrtFree(a);
-        if (b) aclrtFree(b);
-        if (c) aclrtFree(c);
-        if (s) aclrtFree(s);
+        if (a)
+            aclrtFree(a);
+        if (b)
+            aclrtFree(b);
+        if (c)
+            aclrtFree(c);
+        if (s)
+            aclrtFree(s);
     }
 };
 
 // Batch-launch crotg and measure avg per-call time (ms); resets inputs every 256 launches.
-static double CrotgTimedBatchLaunch(void* dA, void* dB, void* dC, void* dS,
-                                    const aclblasComplex& aHost, const aclblasComplex& bHost,
-                                    size_t cBytes, int nLaunch,
-                                    aclblasHandle_t handle, aclrtStream stream)
+static double CrotgTimedBatchLaunch(
+    void* dA, void* dB, void* dC, void* dS, const aclblasComplex& aHost, const aclblasComplex& bHost, size_t cBytes,
+    int nLaunch, aclblasHandle_t handle, aclrtStream stream)
 {
     auto t0 = std::chrono::steady_clock::now();
     for (int i = 0; i < nLaunch; ++i) {
@@ -338,8 +349,10 @@ static double CrotgTimedBatchLaunch(void* dA, void* dB, void* dC, void* dS,
                 return -1.0;
             }
         }
-        if (aclblasCrotg(handle, static_cast<aclblasComplex*>(dA), static_cast<aclblasComplex*>(dB),
-                         static_cast<float*>(dC), static_cast<aclblasComplex*>(dS)) != ACLBLAS_STATUS_SUCCESS) {
+        const auto status = aclblasCrotg(
+            handle, static_cast<aclblasComplex*>(dA), static_cast<aclblasComplex*>(dB), static_cast<float*>(dC),
+            static_cast<aclblasComplex*>(dS));
+        if (status != ACLBLAS_STATUS_SUCCESS) {
             return -1.0;
         }
     }
@@ -357,24 +370,26 @@ static double CrotgTimedBatchLaunch(void* dA, void* dB, void* dC, void* dS,
 TEST_P(CrotgArch35Test, CsvPerfDevice)
 {
     const auto& p = GetParam();
-    if (p.caseName.find("TC_PF") == std::string::npos) return;
-    if (p.aIsNull || p.bIsNull || p.cIsNull || p.sIsNull) return;
+    if (p.caseName.find("TC_PF") == std::string::npos)
+        return;
+    if (p.aIsNull || p.bIsNull || p.cIsNull || p.sIsNull)
+        return;
 
     CrotgDevBuffers buf;
     ASSERT_TRUE(buf.Init(sizeof(aclblasComplex), sizeof(float)));
     const size_t cBytes = sizeof(aclblasComplex);
     ASSERT_EQ(aclrtMemcpy(buf.a, cBytes, &p.a, cBytes, ACL_MEMCPY_HOST_TO_DEVICE), ACL_SUCCESS);
     ASSERT_EQ(aclrtMemcpy(buf.b, cBytes, &p.b, cBytes, ACL_MEMCPY_HOST_TO_DEVICE), ACL_SUCCESS);
-    aclblasCrotg(CrotgArch35Test::handle_, static_cast<aclblasComplex*>(buf.a),
-                 static_cast<aclblasComplex*>(buf.b), static_cast<float*>(buf.c),
-                 static_cast<aclblasComplex*>(buf.s));
+    aclblasCrotg(
+        CrotgArch35Test::handle_, static_cast<aclblasComplex*>(buf.a), static_cast<aclblasComplex*>(buf.b),
+        static_cast<float*>(buf.c), static_cast<aclblasComplex*>(buf.s));
     ASSERT_EQ(aclrtSynchronizeStream(CrotgArch35Test::stream_), ACL_SUCCESS);
     ASSERT_EQ(aclrtMemcpy(buf.a, cBytes, &p.a, cBytes, ACL_MEMCPY_HOST_TO_DEVICE), ACL_SUCCESS);
     ASSERT_EQ(aclrtMemcpy(buf.b, cBytes, &p.b, cBytes, ACL_MEMCPY_HOST_TO_DEVICE), ACL_SUCCESS);
 
     int nLaunch = std::max(p.iters, 200);
-    double avgMs = CrotgTimedBatchLaunch(buf.a, buf.b, buf.c, buf.s, p.a, p.b, cBytes,
-                                         nLaunch, CrotgArch35Test::handle_, CrotgArch35Test::stream_);
+    double avgMs = CrotgTimedBatchLaunch(
+        buf.a, buf.b, buf.c, buf.s, p.a, p.b, cBytes, nLaunch, CrotgArch35Test::handle_, CrotgArch35Test::stream_);
     ASSERT_GE(avgMs, 0.0) << "CrotgTimedBatchLaunch failed on aclrt call";
     printf("[PERF] %s %.6f\n", p.caseName.c_str(), avgMs);
 }
