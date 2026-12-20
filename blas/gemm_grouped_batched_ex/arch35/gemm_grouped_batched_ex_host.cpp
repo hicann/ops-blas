@@ -60,7 +60,8 @@ bool IsFp8(aclDataType type) { return type == ACL_FLOAT8_E4M3FN || type == ACL_F
 
 bool IsValidDtypeCombination(const GroupedProblem& p)
 {
-    if (p.aType == ACL_FLOAT && p.bType == ACL_FLOAT && p.cType == ACL_FLOAT) {
+    if ((p.aType == ACL_FLOAT && p.bType == ACL_FLOAT && p.cType == ACL_FLOAT) ||
+        (p.aType == ACL_COMPLEX64 && p.bType == ACL_COMPLEX64 && p.cType == ACL_COMPLEX64)) {
         return p.computeType == ACLBLAS_COMPUTE_32F;
     }
     if (p.aType == ACL_FLOAT16 && p.bType == ACL_FLOAT16 && p.cType == ACL_FLOAT16) {
@@ -398,8 +399,7 @@ aclblasStatus_t ReserveFp32Workspace(
         size_t alignedPointerBytes = 0;
         const uint32_t rowStride = CeilAlign(static_cast<uint32_t>(m[g]), GEMM_BATCHED_L0C_C0);
         const auto status = GemmBatchedCalcTempWorkspaceSize(
-            "aclblasGemmGroupedBatchedEx", batch[g], n[g], rowStride, perBatchBytes, productBytes,
-            alignedPointerBytes);
+            "aclblasGemmGroupedBatchedEx", batch[g], n[g], rowStride, perBatchBytes, productBytes, alignedPointerBytes);
         if (status != ACLBLAS_STATUS_SUCCESS) {
             return status;
         }
@@ -408,7 +408,7 @@ aclblasStatus_t ReserveFp32Workspace(
     return maxProductBytes == 0 ? ACLBLAS_STATUS_SUCCESS : GemmBatchedEnsureWorkspace(h, maxProductBytes);
 }
 
-aclblasStatus_t SynchronizeFp32Groups(_aclblas_handle* handle, bool productSubmitted)
+aclblasStatus_t SynchronizeGroups(_aclblas_handle* handle, bool productSubmitted)
 {
     const auto status = SynchronizeHandleStream(handle);
     if (status != ACLBLAS_STATUS_SUCCESS && productSubmitted) {
@@ -432,8 +432,7 @@ aclblasStatus_t LaunchFp32Groups(
     const auto* a = reinterpret_cast<const float* const*>(aarray);
     const auto* b = reinterpret_cast<const float* const*>(barray);
     auto* c = reinterpret_cast<float* const*>(carray);
-    const auto reserveStatus = ReserveFp32Workspace(
-        handle, groupCount, mArray, nArray, kArray, alpha, beta, groupSize);
+    const auto reserveStatus = ReserveFp32Workspace(handle, groupCount, mArray, nArray, kArray, alpha, beta, groupSize);
     if (reserveStatus == ACLBLAS_STATUS_EXECUTION_FAILED) {
         return reserveStatus;
     }
@@ -457,7 +456,7 @@ aclblasStatus_t LaunchFp32Groups(
             // Setup failure falls back before any group launches. Never replay
             // groups after dispatch: C may already have been modified.
             if ((!prepared || status != ACLBLAS_STATUS_SUCCESS) &&
-                SynchronizeFp32Groups(handle, productSubmitted) != ACLBLAS_STATUS_SUCCESS) {
+                SynchronizeGroups(handle, productSubmitted) != ACLBLAS_STATUS_SUCCESS) {
                 return ACLBLAS_STATUS_EXECUTION_FAILED;
             }
             if (status != ACLBLAS_STATUS_SUCCESS) {
@@ -466,7 +465,59 @@ aclblasStatus_t LaunchFp32Groups(
         }
         offset += static_cast<size_t>(groupSize[g]);
     }
-    return prepared && hasWork ? SynchronizeFp32Groups(handle, productSubmitted) : ACLBLAS_STATUS_SUCCESS;
+    return prepared && hasWork ? SynchronizeGroups(handle, productSubmitted) : ACLBLAS_STATUS_SUCCESS;
+}
+
+// Direct groups need no scratch. Fence before reinitializing outstanding
+// CgemmBatched workspace, then drain the remaining work before returning.
+aclblasStatus_t LaunchComplex64Groups(
+    aclblasHandle_t handle, int groupCount, const aclblasOperation_t transaArray[],
+    const aclblasOperation_t transbArray[], const int mArray[], const int nArray[], const int kArray[],
+    const void* alphaArray, const void* const aarray[], const int ldaArray[], const void* const barray[],
+    const int ldbArray[], const void* betaArray, void* const carray[], const int ldcArray[], const int groupSize[])
+{
+    const auto* alpha = static_cast<const aclblasComplex*>(alphaArray);
+    const auto* beta = static_cast<const aclblasComplex*>(betaArray);
+    const auto* a = reinterpret_cast<const aclblasComplex* const*>(aarray);
+    const auto* b = reinterpret_cast<const aclblasComplex* const*>(barray);
+    auto* c = reinterpret_cast<aclblasComplex* const*>(carray);
+    size_t offset = 0;
+    bool pending = false;
+    bool workspacePending = false;
+    for (int g = 0; g < groupCount; ++g) {
+        const size_t groupOffset = offset;
+        offset += static_cast<size_t>(groupSize[g]);
+        if (groupSize[g] == 0 || mArray[g] == 0 || nArray[g] == 0) {
+            continue;
+        }
+        const bool noProduct = kArray[g] == 0 || (alpha[g].real == 0.0f && alpha[g].imag == 0.0f);
+        if (noProduct && beta[g].real == 1.0f && beta[g].imag == 0.0f) {
+            continue;
+        }
+        const bool usesWorkspace =
+            noProduct || !ShouldUseCgemmDirectPath(mArray[g], nArray[g], kArray[g], groupSize[g]);
+        if (usesWorkspace && workspacePending) {
+            const auto syncStatus = SynchronizeGroups(handle, true);
+            if (syncStatus != ACLBLAS_STATUS_SUCCESS) {
+                return syncStatus;
+            }
+            pending = false;
+            workspacePending = false;
+        }
+        const auto status = aclblasCgemmBatched(
+            handle, transaArray[g], transbArray[g], mArray[g], nArray[g], kArray[g], &alpha[g], a + groupOffset,
+            ldaArray[g], b + groupOffset, ldbArray[g], &beta[g], c + groupOffset, ldcArray[g], groupSize[g]);
+        if (status != ACLBLAS_STATUS_SUCCESS) {
+            // A workspace dispatch can fail after packing has been queued.
+            if (pending || usesWorkspace) {
+                (void)SynchronizeGroups(handle, pending);
+            }
+            return status;
+        }
+        pending = true;
+        workspacePending = workspacePending || usesWorkspace;
+    }
+    return pending ? SynchronizeGroups(handle, true) : ACLBLAS_STATUS_SUCCESS;
 }
 
 } // namespace
@@ -551,11 +602,12 @@ aclblasStatus_t aclblasGemmGroupedBatchedEx(
         return ACLBLAS_STATUS_INVALID_VALUE;
     }
 
-    if (aType == ACL_FLOAT) {
+    if (aType == ACL_FLOAT || aType == ACL_COMPLEX64) {
         if (problemCount > std::numeric_limits<uint32_t>::max()) {
             return ACLBLAS_STATUS_INVALID_VALUE;
         }
-        return LaunchFp32Groups(
+        const auto launch = aType == ACL_FLOAT ? LaunchFp32Groups : LaunchComplex64Groups;
+        return launch(
             handle, groupCount, transaArray, transbArray, mArray, nArray, kArray, alphaArray, aarray, ldaArray, barray,
             ldbArray, betaArray, carray, ldcArray, groupSize);
     }

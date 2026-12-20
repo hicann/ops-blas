@@ -934,15 +934,6 @@ static bool CanUseCgemmRealifiedPath(
            ldb == physicalRowsB && ldc == m && m <= 4096 && packedElements <= UINT32_MAX;
 }
 
-static bool ShouldUseCgemmDirectPath(int m, int n, int k, int batchCount)
-{
-    constexpr int64_t DIRECT_OUTPUT_LIMIT = 64;
-    const int64_t outputElements = static_cast<int64_t>(m) * n;
-    const bool useLowBatchDirect = outputElements <= 256 && k <= 16 && batchCount <= 2;
-    const bool useNarrowLowBatchDirect = (m <= 2 || n <= 2) && outputElements <= 128 && batchCount <= 2;
-    return outputElements <= DIRECT_OUTPUT_LIMIT || useLowBatchDirect || useNarrowLowBatchDirect;
-}
-
 using CgemmConstPointer = const aclblasComplex*;
 using CgemmConstPointerArray = std::add_pointer_t<const CgemmConstPointer>;
 using CgemmPointer = aclblasComplex*;

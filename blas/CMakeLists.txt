@@ -77,8 +77,8 @@ if(DEFINED TEST_NAMES AND NOT "${TEST_NAMES}" STREQUAL "")
     # 新增算子复用 gemm_kernel_do 时须同步登记到本表。
     set(_GEMM_KERNEL_DEP_OPS "cherk;cher2k;cherkx")
     set(_KEEP_GEMM_KERNEL FALSE)
-    # host 代码复用 gemm_batched 同族 kernel（gemm_batched_kernel.cpp 中的发射函数）的算子：
-    # 单算子构建（--ops）时保留该目录下的 kernel 源文件，保证测试可执行文件链接通过。
+    # Keep the gemm_batched host and kernels for dependent subset builds.
+    # GroupedBatchedEx also calls aclblasCgemmBatched, defined in that host.
     # 新增算子复用 gemm_batched_* kernel 时须同步登记到本表。
     set(_GEMM_BATCHED_FAMILY_OPS "hgemmBatched;gemm_batched_ex;gemm_grouped_batched_ex")
     set(_KEEP_GEMM_BATCHED_KERNEL FALSE)

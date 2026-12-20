@@ -44,6 +44,15 @@ aclError gemm_batched_early_exit_kernel_do(
 // Minimum elements per AIV core to amortize launch overhead for post-process kernels.
 constexpr int64_t GEMM_BATCHED_AIV_ELEMENTS_PER_CORE = 16384;
 
+static inline bool ShouldUseCgemmDirectPath(int m, int n, int k, int batchCount)
+{
+    constexpr int64_t DIRECT_OUTPUT_LIMIT = 64;
+    const int64_t outputElements = static_cast<int64_t>(m) * n;
+    const bool useLowBatchDirect = outputElements <= 256 && k <= 16 && batchCount <= 2;
+    const bool useNarrowLowBatchDirect = (m <= 2 || n <= 2) && outputElements <= 128 && batchCount <= 2;
+    return outputElements <= DIRECT_OUTPUT_LIMIT || useLowBatchDirect || useNarrowLowBatchDirect;
+}
+
 // ============================================================================
 // Workspace management
 // ============================================================================
