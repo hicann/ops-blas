@@ -181,24 +181,33 @@ void CalculatePartition(GroupedGemmGroupData& g, uint32_t cubeCoreCount, bool fp
 {
     const int32_t baseM = fp8 ? 32 : 128;
     const int32_t baseN = fp8 ? 16 : 128;
-    int32_t mTiles = (g.m + baseM - 1) / baseM;
-    int32_t nTiles = (g.n + baseN - 1) / baseN;
-    int32_t bestM = 1;
-    int32_t bestN = 1;
+    int32_t mTiles = (g.m - 1) / baseM + 1;
+    int32_t nTiles = (g.n - 1) / baseN + 1;
     int32_t best = 0;
-    for (int32_t mb = 1; mb <= mTiles && mb <= static_cast<int32_t>(cubeCoreCount); ++mb) {
+    int32_t bestRequested = 0;
+    for (int32_t mb = 1; mb <= mTiles; ++mb) {
         int32_t nb = std::min(nTiles, static_cast<int32_t>(cubeCoreCount) / mb);
-        nb = std::max(1, nb);
-        if (mb * nb > best) {
-            best = mb * nb;
-            bestM = mb;
-            bestN = nb;
+        if (nb == 0) {
+            break;
+        }
+        int64_t alignedM = static_cast<int64_t>((mTiles - 1) / mb + 1) * baseM;
+        int64_t alignedN = static_cast<int64_t>((nTiles - 1) / nb + 1) * baseN;
+        int32_t singleCoreM = static_cast<int32_t>(std::min(alignedM, static_cast<int64_t>(g.m)));
+        int32_t singleCoreN = static_cast<int32_t>(std::min(alignedN, static_cast<int64_t>(g.n)));
+        int32_t mBlocks = (g.m - 1) / singleCoreM + 1;
+        int32_t nBlocks = (g.n - 1) / singleCoreN + 1;
+        int32_t tasks = mBlocks * nBlocks;
+        int32_t requested = mb * nb;
+        // Prefer the previous geometry when aligned task counts tie.
+        if (tasks > best || (tasks == best && requested > bestRequested)) {
+            best = tasks;
+            bestRequested = requested;
+            g.singleCoreM = singleCoreM;
+            g.singleCoreN = singleCoreN;
+            g.mBlocks = mBlocks;
+            g.nBlocks = nBlocks;
         }
     }
-    g.mBlocks = bestM;
-    g.nBlocks = bestN;
-    g.singleCoreM = std::min(g.m, ((g.m + bestM - 1) / bestM + baseM - 1) / baseM * baseM);
-    g.singleCoreN = std::min(g.n, ((g.n + bestN - 1) / bestN + baseN - 1) / baseN * baseN);
 }
 
 bool AddWithinUint32(uint64_t& accumulator, uint64_t value)

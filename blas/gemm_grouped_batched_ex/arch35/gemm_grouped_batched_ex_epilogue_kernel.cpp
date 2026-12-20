@@ -141,10 +141,14 @@ __aicore__ inline void RunEpilogueTask(__gm__ uint8_t *carray, __gm__ uint8_t *w
     __gm__ uint64_t *cPtrArray = reinterpret_cast<__gm__ uint64_t *>(carray);
     GlobalTensor<C_TYPE> cGM;
     cGM.SetGlobalBuffer(reinterpret_cast<__gm__ C_TYPE *>(cPtrArray[info.problemIdx]));
+    SetFlag<HardEvent::V_MTE2>(EVENT_ID0);
+    WaitFlag<HardEvent::V_MTE2>(EVENT_ID0);
     LoadGemmResult(workspace, group, info, resultLocal);
     AccumulateOutput(cGM, group, info, resultLocal, cFloatLocal, cLocal);
     constexpr RoundMode roundMode = IsSameType<C_TYPE, bfloat16_t>::value ?
         RoundMode::CAST_RINT : RoundMode::CAST_ROUND;
+    SetFlag<HardEvent::MTE3_V>(EVENT_ID0);
+    WaitFlag<HardEvent::MTE3_V>(EVENT_ID0);
     Cast(outLocal, resultLocal, roundMode, info.alignedCount);
     SetFlag<HardEvent::V_MTE3>(EVENT_ID0);
     WaitFlag<HardEvent::V_MTE3>(EVENT_ID0);

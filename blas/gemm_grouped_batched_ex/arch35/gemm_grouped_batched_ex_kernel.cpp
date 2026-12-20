@@ -21,6 +21,7 @@
 #include "kernel_operator.h"
 #define ASCENDC_CUBE_ONLY
 #include "gemm_grouped_batched_ex_tiling_data.h"
+#include "common/arch/hardware.h"
 #define KERNEL_UTILS_LITE
 #include "common/helper/kernel_utils.h"
 #undef KERNEL_UTILS_LITE
@@ -28,7 +29,7 @@
 // DAV_3510 has 512 KiB L1 shared by the A1 and B1 tensors.
 constexpr uint32_t GROUPED_L1_SIZE = 256 * 1024;
 constexpr uint32_t GROUPED_L0C_SIZE = 128 * 1024;
-constexpr uint32_t GROUPED_CUBE_BLOCK = 32;
+constexpr uint32_t GROUPED_CUBE_BLOCK = HardwareInfo<ArchType::ASCEND_V350>::l1l0BlockSize;
 
 __aicore__ inline void CopyGroupData(GroupedGemmGroupData* dst, const __gm__ GroupedGemmGroupData* src)
 {
@@ -455,108 +456,6 @@ __cube__ __global__ void FUNC_NAME(__gm__ uint8_t* aarray, __gm__ uint8_t* barra
     PIPE_BARRIER(ALL); \
 }
 
-union GroupedFp8FloatBits {
-    uint32_t bits;
-    float value;
-};
-
-template <bool IS_E5M2>
-__aicore__ inline float DecodeGroupedFp8(uint8_t raw)
-{
-    uint32_t sign = static_cast<uint32_t>(raw & 0x80u) << 24;
-    uint32_t exponent;
-    uint32_t mantissa;
-    if constexpr (IS_E5M2) {
-        exponent = (raw >> 2) & 0x1fu;
-        mantissa = raw & 0x3u;
-        if (exponent == 0) {
-            float value = static_cast<float>(mantissa) * 0.0000152587890625f; // 2^-16
-            return (raw & 0x80u) != 0 ? -value : value;
-        }
-        if (exponent == 0x1fu) {
-            GroupedFp8FloatBits special{};
-            special.bits = sign | 0x7f800000u | (mantissa << 21);
-            return special.value;
-        }
-        GroupedFp8FloatBits normal{};
-        normal.bits = sign | ((exponent + 112u) << 23) | (mantissa << 21);
-        return normal.value;
-    } else {
-        exponent = (raw >> 3) & 0x0fu;
-        mantissa = raw & 0x7u;
-        if (exponent == 0) {
-            float value = static_cast<float>(mantissa) * 0.001953125f; // 2^-9
-            return (raw & 0x80u) != 0 ? -value : value;
-        }
-        if (exponent == 0x0fu && mantissa == 0x7u) {
-            GroupedFp8FloatBits nanValue{};
-            nanValue.bits = sign | 0x7fc00000u;
-            return nanValue.value;
-        }
-        GroupedFp8FloatBits normal{};
-        normal.bits = sign | ((exponent + 120u) << 23) | (mantissa << 20);
-        return normal.value;
-    }
-}
-
-template <bool A_IS_E5M2, bool B_IS_E5M2>
-__aicore__ inline void RunGroupedFp8Kernel(__gm__ uint8_t* aarray, __gm__ uint8_t* barray,
-    __gm__ uint8_t* workspace, __gm__ uint8_t* tilingGm)
-{
-    GroupedGemmCubeState st{};
-    const auto* header = reinterpret_cast<const __gm__ GroupedGemmTilingHeader*>(tilingGm);
-    uint32_t blockIdxVal = AscendC::GetBlockIdx();
-    uint32_t gridDim = AscendC::GetBlockNum();
-    for (uint32_t taskId = blockIdxVal; taskId < header->totalCubeTasks; taskId += gridDim) {
-        uint32_t localTask = 0;
-        if (!LoadGroupForCubeTask(st, tilingGm, taskId, localTask)) { continue; }
-        uint32_t mnTask = localTask % st.mnTasks;
-        uint32_t localBatchIdx = localTask / st.mnTasks;
-        uint32_t mBlockIdx = mnTask % static_cast<uint32_t>(st.tiling.mBlocks);
-        uint32_t nBlockIdx = mnTask / static_cast<uint32_t>(st.tiling.mBlocks);
-        uint32_t rowStart = mBlockIdx * static_cast<uint32_t>(st.tiling.singleCoreM);
-        uint32_t columnStart = nBlockIdx * static_cast<uint32_t>(st.tiling.singleCoreN);
-        uint32_t rowEnd = rowStart + static_cast<uint32_t>(st.tiling.singleCoreM);
-        uint32_t columnEnd = columnStart + static_cast<uint32_t>(st.tiling.singleCoreN);
-        if (rowEnd > static_cast<uint32_t>(st.tiling.m)) { rowEnd = static_cast<uint32_t>(st.tiling.m); }
-        if (columnEnd > static_cast<uint32_t>(st.tiling.n)) { columnEnd = static_cast<uint32_t>(st.tiling.n); }
-
-        uint32_t problemIdx = st.tiling.batchStart + localBatchIdx;
-        __gm__ uint64_t* aPtrArray = reinterpret_cast<__gm__ uint64_t*>(aarray);
-        __gm__ uint64_t* bPtrArray = reinterpret_cast<__gm__ uint64_t*>(barray);
-        __gm__ uint8_t* aGM = reinterpret_cast<__gm__ uint8_t*>(aPtrArray[problemIdx]);
-        __gm__ uint8_t* bGM = reinterpret_cast<__gm__ uint8_t*>(bPtrArray[problemIdx]);
-        __gm__ float* output = reinterpret_cast<__gm__ float*>(workspace) + st.tiling.workspaceOffset +
-            static_cast<uint64_t>(localBatchIdx) * st.tiling.originalM * st.tiling.originalN;
-
-        for (uint32_t row = rowStart; row < rowEnd; ++row) {
-            for (uint32_t column = columnStart; column < columnEnd; ++column) {
-                float sum = 0.0f;
-                for (uint32_t k = 0; k < static_cast<uint32_t>(st.tiling.k); ++k) {
-                    uint64_t aOffset = st.tiling.isTransA == 0 ?
-                        static_cast<uint64_t>(row) * st.tiling.lda + k :
-                        static_cast<uint64_t>(k) * st.tiling.lda + row;
-                    uint64_t bOffset = st.tiling.isTransB == 0 ?
-                        static_cast<uint64_t>(k) * st.tiling.ldb + column :
-                        static_cast<uint64_t>(column) * st.tiling.ldb + k;
-                    sum += DecodeGroupedFp8<A_IS_E5M2>(aGM[aOffset]) *
-                           DecodeGroupedFp8<B_IS_E5M2>(bGM[bOffset]);
-                }
-                output[static_cast<uint64_t>(row) * st.tiling.ldc + column] = sum;
-            }
-        }
-    }
-}
-
-#define GEMM_GROUPED_FP8_KERNEL(FUNC_NAME, A_IS_E5M2, B_IS_E5M2) \
-__cube__ __global__ void FUNC_NAME(__gm__ uint8_t* aarray, __gm__ uint8_t* barray, \
-    __gm__ uint8_t* workspace, __gm__ uint8_t* tilingGm) \
-{ \
-    AscendC::InitSocState(); \
-    RunGroupedFp8Kernel<(A_IS_E5M2), (B_IS_E5M2)>(aarray, barray, workspace, tilingGm); \
-    PIPE_BARRIER(ALL); \
-}
-
 // ── Kernel instantiations ──
 // FP16: BASE_M=128, BASE_K=16, BASE_N=128, C0=16, F322F16
 GEMM_GROUPED_CUBE_KERNEL(gemm_grouped_batched_ex_kernel_fp16, half, half,
@@ -566,12 +465,11 @@ GEMM_GROUPED_CUBE_KERNEL(gemm_grouped_batched_ex_kernel_fp16, half, half,
 GEMM_GROUPED_CUBE_KERNEL(gemm_grouped_batched_ex_kernel_bf16, bfloat16_t, bfloat16_t,
     128, 16, 128, 16)
 
-// FP8 is decoded and accumulated on the NPU scalar pipeline. This avoids the
-// unsupported raw-FP8 LoadData/Mmad layout while keeping all GEMM work on device.
-GEMM_GROUPED_FP8_KERNEL(gemm_grouped_batched_ex_kernel_fp8_e4m3, false, false)
-GEMM_GROUPED_FP8_KERNEL(gemm_grouped_batched_ex_kernel_fp8_e5m2, true, true)
-GEMM_GROUPED_FP8_KERNEL(gemm_grouped_batched_ex_kernel_fp8_e5m2_e4m3, true, false)
-GEMM_GROUPED_FP8_KERNEL(gemm_grouped_batched_ex_kernel_fp8_e4m3_e5m2, false, true)
+// FP8: BASE_M=32, BASE_K=32, BASE_N=16, C0=32.
+GEMM_GROUPED_CUBE_KERNEL(gemm_grouped_batched_ex_kernel_fp8_e4m3, fp8_e4m3fn_t, fp8_e4m3fn_t, 32, 32, 16, 32)
+GEMM_GROUPED_CUBE_KERNEL(gemm_grouped_batched_ex_kernel_fp8_e5m2, fp8_e5m2_t, fp8_e5m2_t, 32, 32, 16, 32)
+GEMM_GROUPED_CUBE_KERNEL(gemm_grouped_batched_ex_kernel_fp8_e5m2_e4m3, fp8_e5m2_t, fp8_e4m3fn_t, 32, 32, 16, 32)
+GEMM_GROUPED_CUBE_KERNEL(gemm_grouped_batched_ex_kernel_fp8_e4m3_e5m2, fp8_e4m3fn_t, fp8_e5m2_t, 32, 32, 16, 32)
 
 // ── Kernel launcher ──
 void gemm_grouped_batched_ex_cube_kernel_do(uint32_t numBlocks, void* stream,
