@@ -296,10 +296,12 @@ extern "C" __global__ __aicore__ void csyrk3m_ex_prepare_kernel(
         tiling.lda, tiling.outLdc, GetBlockIdx(), GetBlockNum());
 }
 
-void csyrk3m_ex_prepare_kernel_do(
+aclError csyrk3m_ex_prepare_kernel_do(
     GM_ADDR packedA, GM_ADDR complexA, const Csyrk3mExPrepareTilingData& tiling, uint32_t numBlocks, void* stream)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     csyrk3m_ex_prepare_kernel<<<numBlocks, nullptr, stream>>>(packedA, complexA, tiling);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }
 
 extern "C" __global__ __aicore__ void csyrk3m_ex_direct_kernel(GM_ADDR a, GM_ADDR c, Csyrk3mExDirectTilingData tiling)
@@ -309,10 +311,12 @@ extern "C" __global__ __aicore__ void csyrk3m_ex_direct_kernel(GM_ADDR a, GM_ADD
         dim3{CSYRK3M_EX_THREADS, 1, 1}, a, reinterpret_cast<__gm__ float*>(c), tiling, GetBlockIdx(), GetBlockNum());
 }
 
-void csyrk3m_ex_direct_kernel_do(
+aclError csyrk3m_ex_direct_kernel_do(
     GM_ADDR a, GM_ADDR c, const Csyrk3mExDirectTilingData& tiling, uint32_t numBlocks, void* stream)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     csyrk3m_ex_direct_kernel<<<numBlocks, nullptr, stream>>>(a, c, tiling);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }
 
 extern "C" __global__ __aicore__ void csyrk3m_ex_fast_direct_kernel(
@@ -324,10 +328,12 @@ extern "C" __global__ __aicore__ void csyrk3m_ex_fast_direct_kernel(
         GetBlockNum());
 }
 
-void csyrk3m_ex_fast_direct_kernel_do(
+aclError csyrk3m_ex_fast_direct_kernel_do(
     GM_ADDR a, GM_ADDR c, const Csyrk3mExDirectTilingData& tiling, uint32_t numBlocks, void* stream)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     csyrk3m_ex_fast_direct_kernel<<<numBlocks, nullptr, stream>>>(a, c, tiling);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }
 
 extern "C" __global__ __aicore__ void csyrk3m_ex_combine_kernel(
@@ -339,8 +345,10 @@ extern "C" __global__ __aicore__ void csyrk3m_ex_combine_kernel(
         tiling, GetBlockIdx(), GetBlockNum());
 }
 
-void csyrk3m_ex_combine_kernel_do(
+aclError csyrk3m_ex_combine_kernel_do(
     GM_ADDR product, GM_ADDR c, const Csyrk3mExCombineTilingData& tiling, uint32_t numBlocks, void* stream)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     csyrk3m_ex_combine_kernel<<<numBlocks, nullptr, stream>>>(product, c, tiling);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }

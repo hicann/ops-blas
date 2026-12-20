@@ -11,20 +11,23 @@
 #pragma once
 
 #include <cstdint>
+#include "acl/acl.h"
 #include "csyrk3m_ex_tiling_data.h"
 
 #ifndef GM_ADDR
 #define GM_ADDR uint8_t*
 #endif
 
-void csyrk3m_ex_prepare_kernel_do(
+// issue #1906: launchers return the launch status (the stale thread error is pre-cleared
+// before the launch); host callers report ACLBLAS_STATUS_EXECUTION_FAILED when it is not ACL_SUCCESS.
+aclError csyrk3m_ex_prepare_kernel_do(
     GM_ADDR packedA, GM_ADDR complexA, const Csyrk3mExPrepareTilingData& tiling, uint32_t numBlocks, void* stream);
 
-void csyrk3m_ex_direct_kernel_do(
+aclError csyrk3m_ex_direct_kernel_do(
     GM_ADDR a, GM_ADDR c, const Csyrk3mExDirectTilingData& tiling, uint32_t numBlocks, void* stream);
 
-void csyrk3m_ex_fast_direct_kernel_do(
+aclError csyrk3m_ex_fast_direct_kernel_do(
     GM_ADDR a, GM_ADDR c, const Csyrk3mExDirectTilingData& tiling, uint32_t numBlocks, void* stream);
 
-void csyrk3m_ex_combine_kernel_do(
+aclError csyrk3m_ex_combine_kernel_do(
     GM_ADDR product, GM_ADDR c, const Csyrk3mExCombineTilingData& tiling, uint32_t numBlocks, void* stream);

@@ -219,9 +219,13 @@ aclblasStatus_t LaunchDirect(
     const uint32_t aivCores = std::max(1U, GetAivCoreCount());
     const uint32_t blocks = std::max(1U, std::min(n, aivCores));
     const Csyrk3mExDirectTilingData tiling = BuildDirectTiling(uplo, trans, n, k, Atype, lda, ldc, alpha, beta);
-    csyrk3m_ex_direct_kernel_do(
+    const aclError err = csyrk3m_ex_direct_kernel_do(
         const_cast<GM_ADDR>(reinterpret_cast<const uint8_t*>(A)), reinterpret_cast<GM_ADDR>(C), tiling, blocks,
         h->stream);
+    if (err != ACL_SUCCESS) {
+        OP_LOGE(CSYRK3M_EX_TAG, "csyrk3m_ex_direct_kernel_do failed, err=%d", static_cast<int>(err));
+        return ACLBLAS_STATUS_EXECUTION_FAILED;
+    }
     return ACLBLAS_STATUS_SUCCESS;
 }
 
@@ -234,9 +238,13 @@ aclblasStatus_t LaunchFastDirect(
     const uint32_t blocks =
         std::max<uint32_t>(std::min<uint32_t>(static_cast<uint32_t>((elements + 15U) / 16U), GetAivCoreCount()), 1U);
     const Csyrk3mExDirectTilingData tiling = BuildDirectTiling(uplo, trans, n, k, Atype, lda, ldc, alpha, beta);
-    csyrk3m_ex_fast_direct_kernel_do(
+    const aclError err = csyrk3m_ex_fast_direct_kernel_do(
         const_cast<GM_ADDR>(reinterpret_cast<const uint8_t*>(A)), reinterpret_cast<GM_ADDR>(C), tiling, blocks,
         h->stream);
+    if (err != ACL_SUCCESS) {
+        OP_LOGE(CSYRK3M_EX_TAG, "csyrk3m_ex_fast_direct_kernel_do failed, err=%d", static_cast<int>(err));
+        return ACLBLAS_STATUS_EXECUTION_FAILED;
+    }
     return ACLBLAS_STATUS_SUCCESS;
 }
 
@@ -247,7 +255,11 @@ aclblasStatus_t LaunchCombine(
     const uint32_t aivCores = std::max(1U, GetAivCoreCount());
     const uint32_t blocks = std::max(1U, std::min(n, aivCores));
     const Csyrk3mExCombineTilingData tiling = BuildCombineTiling(uplo, n, ldc, beta, skipProduct);
-    csyrk3m_ex_combine_kernel_do(product, reinterpret_cast<GM_ADDR>(C), tiling, blocks, h->stream);
+    const aclError err = csyrk3m_ex_combine_kernel_do(product, reinterpret_cast<GM_ADDR>(C), tiling, blocks, h->stream);
+    if (err != ACL_SUCCESS) {
+        OP_LOGE(CSYRK3M_EX_TAG, "csyrk3m_ex_combine_kernel_do failed, err=%d", static_cast<int>(err));
+        return ACLBLAS_STATUS_EXECUTION_FAILED;
+    }
     return ACLBLAS_STATUS_SUCCESS;
 }
 
@@ -276,12 +288,12 @@ aclblasStatus_t CalculateLargeScratch(
     return productBytes > UINT64_MAX - convertedBytes ? ACLBLAS_STATUS_ALLOC_FAILED : ACLBLAS_STATUS_SUCCESS;
 }
 
-void PrepareLargeGemmInput(
+aclblasStatus_t PrepareLargeGemmInput(
     _aclblas_handle* h, const void* A, aclDataType Atype, aclblasOperation_t trans, uint32_t n, uint32_t k,
     uint32_t lda, uint32_t convertedLdc, const aclblasComplex*& gemmA, uint32_t& gemmLda)
 {
     if (Atype != ACL_INT8) {
-        return;
+        return ACLBLAS_STATUS_SUCCESS;
     }
     const uint32_t aRows = trans == ACLBLAS_OP_N ? n : k;
     const uint32_t aCols = trans == ACLBLAS_OP_N ? k : n;
@@ -294,10 +306,15 @@ void PrepareLargeGemmInput(
     const uint64_t total = static_cast<uint64_t>(aRows) * aCols;
     const uint32_t wantedBlocks = static_cast<uint32_t>((total + 255U) / 256U);
     const uint32_t blocks = std::max(1U, std::min(wantedBlocks, std::max(1U, GetAivCoreCount())));
-    csyrk3m_ex_prepare_kernel_do(
+    const aclError err = csyrk3m_ex_prepare_kernel_do(
         const_cast<GM_ADDR>(reinterpret_cast<const uint8_t*>(A)), converted, prepare, blocks, h->stream);
+    if (err != ACL_SUCCESS) {
+        OP_LOGE(CSYRK3M_EX_TAG, "csyrk3m_ex_prepare_kernel_do failed, err=%d", static_cast<int>(err));
+        return ACLBLAS_STATUS_EXECUTION_FAILED;
+    }
     gemmA = reinterpret_cast<const aclblasComplex*>(converted);
     gemmLda = convertedLdc;
+    return ACLBLAS_STATUS_SUCCESS;
 }
 
 bool IsUnitScalar(const aclblasComplex& alpha, const aclblasComplex& beta)
@@ -341,6 +358,34 @@ aclblasStatus_t LaunchBetaOnly(
     return LaunchCombine(h, uplo, n, ldc, nullptr, C, beta, true);
 }
 
+aclblasStatus_t AllocateLargeScratch(
+    _aclblas_handle* h, aclblasOperation_t trans, uint32_t n, uint32_t k, aclDataType Atype, uint8_t*& product,
+    uint32_t& convertedLdc)
+{
+    uint64_t productBytes = 0;
+    uint64_t convertedBytes = 0;
+    convertedLdc = 0;
+    aclblasStatus_t status = CalculateLargeScratch(trans, n, k, Atype, productBytes, convertedBytes, convertedLdc);
+    if (status != ACLBLAS_STATUS_SUCCESS) {
+        return status;
+    }
+    // Both slots are opaque handle-owned scratch. Caxpy fully repacks its active
+    // input before use, so reusing them keeps allocation and destruction in the
+    // existing handle lifecycle without adding shared helper fields.
+    status = EnsureDeviceBuffer(h, h->caxpy_packed_x, h->caxpy_packed_x_size, productBytes, "product buffer");
+    if (status != ACLBLAS_STATUS_SUCCESS) {
+        return status;
+    }
+    if (convertedBytes > 0U) {
+        status = EnsureDeviceBuffer(h, h->caxpy_packed_y, h->caxpy_packed_y_size, convertedBytes, "conversion buffer");
+        if (status != ACLBLAS_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    product = static_cast<uint8_t*>(h->caxpy_packed_x);
+    return ACLBLAS_STATUS_SUCCESS;
+}
+
 aclblasStatus_t LaunchLarge3m(
     _aclblas_handle* h, aclblasFillMode_t uplo, aclblasOperation_t trans, uint32_t n, uint32_t k, aclDataType Atype,
     const void* A, uint32_t lda, aclblasComplex* C, uint32_t ldc, const aclblasComplex& alpha,
@@ -359,31 +404,18 @@ aclblasStatus_t LaunchLarge3m(
             lda, &beta, C, static_cast<int>(ldc));
     }
 
-    uint64_t productBytes = 0;
-    uint64_t convertedBytes = 0;
+    uint8_t* product = nullptr;
     uint32_t convertedLdc = 0;
-    aclblasStatus_t status = CalculateLargeScratch(trans, n, k, Atype, productBytes, convertedBytes, convertedLdc);
+    aclblasStatus_t status = AllocateLargeScratch(h, trans, n, k, Atype, product, convertedLdc);
     if (status != ACLBLAS_STATUS_SUCCESS) {
         return status;
     }
-    // Both slots are opaque handle-owned scratch. Caxpy fully repacks its active
-    // input before use, so reusing them keeps allocation and destruction in the
-    // existing handle lifecycle without adding shared helper fields.
-    status = EnsureDeviceBuffer(h, h->caxpy_packed_x, h->caxpy_packed_x_size, productBytes, "product buffer");
-    if (status != ACLBLAS_STATUS_SUCCESS) {
-        return status;
-    }
-    if (convertedBytes > 0U) {
-        status = EnsureDeviceBuffer(h, h->caxpy_packed_y, h->caxpy_packed_y_size, convertedBytes, "conversion buffer");
-        if (status != ACLBLAS_STATUS_SUCCESS) {
-            return status;
-        }
-    }
-
-    uint8_t* product = static_cast<uint8_t*>(h->caxpy_packed_x);
     const aclblasComplex* gemmA = static_cast<const aclblasComplex*>(A);
     uint32_t gemmLda = lda;
-    PrepareLargeGemmInput(h, A, Atype, trans, n, k, lda, convertedLdc, gemmA, gemmLda);
+    status = PrepareLargeGemmInput(h, A, Atype, trans, n, k, lda, convertedLdc, gemmA, gemmLda);
+    if (status != ACLBLAS_STATUS_SUCCESS) {
+        return status;
+    }
 
     const aclblasOperation_t transa = trans == ACLBLAS_OP_N ? ACLBLAS_OP_N : ACLBLAS_OP_T;
     const aclblasOperation_t transb = trans == ACLBLAS_OP_N ? ACLBLAS_OP_T : ACLBLAS_OP_N;
