@@ -466,6 +466,12 @@ public:
             std::cout << "[" << caseId << "] PASSED (both nan)" << std::endl;
             return true;
         }
+        // Non-ABS scalar modes must follow the exact single-element vector
+        // strategy contract (issue #1201) instead of falling into ABS.
+        if (cfg.mode == PrecisionMode::EXACT || cfg.mode == PrecisionMode::MERE_MARE ||
+            cfg.mode == PrecisionMode::COMBINED || cfg.mode == PrecisionMode::INTEGER) {
+            return verifyVector(&output, &golden, 1, 1, cfg, caseId);
+        }
         bool pass = false;
         double diff = std::abs(static_cast<double>(output) - static_cast<double>(golden));
         switch (cfg.mode) {
