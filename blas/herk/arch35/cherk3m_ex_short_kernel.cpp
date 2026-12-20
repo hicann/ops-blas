@@ -132,11 +132,15 @@ __global__ __aicore__ void cherk3m_store_single(GM_ADDR a, GM_ADDR c, GM_ADDR p,
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
     short_depth::WriteTriangle(a, c, p, t);
 }
-void Cherk3mPackContiguous(const void* a, void* w, Cherk3mShape t, uint32_t blocks, void* stream)
+aclError Cherk3mPackContiguous(const void* a, void* w, Cherk3mShape t, uint32_t blocks, void* stream)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     cherk3m_pack_contiguous<<<blocks, nullptr, stream>>>((GM_ADDR)a, (GM_ADDR)w, t);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }
-void Cherk3mStoreSingle(const void* a, void* c, const void* p, Cherk3mShape t, uint32_t blocks, void* stream)
+aclError Cherk3mStoreSingle(const void* a, void* c, const void* p, Cherk3mShape t, uint32_t blocks, void* stream)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     cherk3m_store_single<<<blocks, nullptr, stream>>>((GM_ADDR)a, (GM_ADDR)c, (GM_ADDR)p, t);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }

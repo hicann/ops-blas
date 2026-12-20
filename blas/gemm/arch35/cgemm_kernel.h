@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include "acl/acl.h"
 #include "cgemm_tiling_data.h"
 #include "gemm_kernel.h"
 
@@ -29,7 +30,8 @@ void gemm_cgemm_products_do(
 // computed; the epilogue must still mask their unwanted half. Other tiles are not
 // written, and each partition retains ldc * RoundUp(m, CGEMM_CUBE_FRACTAL) floats
 // per product plane, exactly as gemm_cgemm_products_do (no workspace compaction).
-void gemm_cgemm_triangular_products_do(
+// issue #1905: returns the launch status (stale thread error pre-cleared before the launch).
+aclError gemm_cgemm_triangular_products_do(
     uint32_t numBlocks, void* stream, GM_ADDR ar, GM_ADDR ai, GM_ADDR br, GM_ADDR bi, GM_ADDR auxiliaryA,
     GM_ADDR auxiliaryB, GM_ADDR t1, GM_ADDR t2, GM_ADDR t3, GM_ADDR t4, const GemmTilingData& tilingData, bool upper);
 

@@ -49,11 +49,19 @@ aclblasStatus_t RunOnchip(
     const uintptr_t address = reinterpret_cast<uintptr_t>(GetEffectiveWorkspace(h));
     auto* packed = reinterpret_cast<uint8_t*>((address + 511) & ~uintptr_t(511));
     if (t.k > 16) {
-        Cherk3mPackContiguous(a, packed, t, Blocks(size_t(t.n) * t.k, vectors), h->stream);
+        const aclError packErr = Cherk3mPackContiguous(a, packed, t, Blocks(size_t(t.n) * t.k, vectors), h->stream);
+        if (packErr != ACL_SUCCESS) {
+            OP_LOGE(opName, "Cherk3mPackContiguous failed, err=%d", static_cast<int>(packErr));
+            return ACLBLAS_STATUS_EXECUTION_FAILED;
+        }
     }
-    Cherk3mOnchip(
+    const aclError onchipErr = Cherk3mOnchip(
         std::min(cubes, side * (side + 1) / 2), h->stream, (uint8_t*)a, (uint8_t*)c, packed, data, t.upper,
         t.netlibOrder);
+    if (onchipErr != ACL_SUCCESS) {
+        OP_LOGE(opName, "Cherk3mOnchip failed, err=%d", static_cast<int>(onchipErr));
+        return ACLBLAS_STATUS_EXECUTION_FAILED;
+    }
     return ACLBLAS_STATUS_SUCCESS;
 }
 GemmTilingData ProductTiling(const Cherk3mShape& t, uint32_t span, uint32_t cubes)
@@ -105,6 +113,35 @@ aclblasStatus_t PreparePartitionWorkspace(
     return ACLBLAS_STATUS_SUCCESS;
 }
 
+aclblasStatus_t LaunchCherk3mStore(
+    const char* opName, const void* a, aclblasComplex* c, const void* p0, const Cherk3mShape& t, bool unitStore,
+    bool shortDepth, uint32_t vectors, uint32_t outBlocks, aclrtStream stream)
+{
+    aclError err = ACL_SUCCESS;
+    if (unitStore) {
+        err = CherkExUnitStore(a, c, p0, t, std::min(t.n, vectors), stream);
+        if (err != ACL_SUCCESS) {
+            OP_LOGE(opName, "CherkExUnitStore failed, err=%d", static_cast<int>(err));
+            return ACLBLAS_STATUS_EXECUTION_FAILED;
+        }
+        return ACLBLAS_STATUS_SUCCESS;
+    }
+    if (shortDepth) {
+        err = Cherk3mStoreSingle(a, c, p0, t, outBlocks, stream);
+        if (err != ACL_SUCCESS) {
+            OP_LOGE(opName, "Cherk3mStoreSingle failed, err=%d", static_cast<int>(err));
+            return ACLBLAS_STATUS_EXECUTION_FAILED;
+        }
+        return ACLBLAS_STATUS_SUCCESS;
+    }
+    err = Cherk3mUpdate(a, c, p0, t, outBlocks, stream);
+    if (err != ACL_SUCCESS) {
+        OP_LOGE(opName, "Cherk3mUpdate failed, err=%d", static_cast<int>(err));
+        return ACLBLAS_STATUS_EXECUTION_FAILED;
+    }
+    return ACLBLAS_STATUS_SUCCESS;
+}
+
 aclblasStatus_t RunPartitioned(
     const char* opName, aclblasHandle_t h, const void* a, aclblasComplex* c, Cherk3mShape t, uint32_t vectors,
     uint32_t cubes, uint32_t outBlocks)
@@ -128,21 +165,27 @@ aclblasStatus_t RunPartitioned(
     const bool unitStore = t.netlibOrder && t.alpha == 1 && t.beta == 0;
     const bool compactFloat =
         !t.int8 && t.lda == t.rows && !(reinterpret_cast<uintptr_t>(a) % 8) && t.inputPlane <= UINT32_MAX / 4;
+    aclError err = ACL_SUCCESS;
     if (shortDepth || (unitStore && compactFloat)) {
-        Cherk3mPackContiguous(a, real, t, Blocks(inputs, vectors), h->stream);
+        err = Cherk3mPackContiguous(a, real, t, Blocks(inputs, vectors), h->stream);
+        if (err != ACL_SUCCESS) {
+            OP_LOGE(opName, "Cherk3mPackContiguous failed, err=%d", static_cast<int>(err));
+            return ACLBLAS_STATUS_EXECUTION_FAILED;
+        }
     } else {
-        Cherk3mPack(a, real, t, Blocks(inputs, vectors), h->stream);
+        err = Cherk3mPack(a, real, t, Blocks(inputs, vectors), h->stream);
+        if (err != ACL_SUCCESS) {
+            OP_LOGE(opName, "Cherk3mPack failed, err=%d", static_cast<int>(err));
+            return ACLBLAS_STATUS_EXECUTION_FAILED;
+        }
     }
-    gemm_cgemm_triangular_products_do(
+    err = gemm_cgemm_triangular_products_do(
         product.usedCoreNum, h->stream, real, imag, real, imag, plus, minus, p0, p1, p2, p2, product, !t.upper);
-    if (unitStore) {
-        CherkExUnitStore(a, c, p0, t, std::min(t.n, vectors), h->stream);
-    } else if (shortDepth) {
-        Cherk3mStoreSingle(a, c, p0, t, outBlocks, h->stream);
-    } else {
-        Cherk3mUpdate(a, c, p0, t, outBlocks, h->stream);
+    if (err != ACL_SUCCESS) {
+        OP_LOGE(opName, "gemm_cgemm_triangular_products_do failed, err=%d", static_cast<int>(err));
+        return ACLBLAS_STATUS_EXECUTION_FAILED;
     }
-    return ACLBLAS_STATUS_SUCCESS;
+    return LaunchCherk3mStore(opName, a, c, p0, t, unitStore, shortDepth, vectors, outBlocks, h->stream);
 }
 
 bool UseDirectSmall(const Cherk3mShape& t, bool unitProduct)
@@ -156,8 +199,7 @@ bool UseOnchipPath(const Cherk3mShape& t)
 }
 } // namespace
 
-aclblasStatus_t RunCherkProduct(
-    const char* opName, aclblasHandle_t h, const void* a, aclblasComplex* c, Cherk3mShape t)
+aclblasStatus_t RunCherkProduct(const char* opName, aclblasHandle_t h, const void* a, aclblasComplex* c, Cherk3mShape t)
 {
     const uint32_t vectors = GetAivCoreCount();
     if (!vectors) {
@@ -168,11 +210,19 @@ aclblasStatus_t RunCherkProduct(
     const uint32_t outBlocks = Blocks(output, vectors);
     const bool unitProduct = !t.int8 && !t.conjugate && t.alpha == 1 && t.beta == 0;
     if (unitProduct && t.n <= 32 && t.k >= 8 && t.k <= 128) {
-        Cherk3mSmallUnit(a, c, t, Blocks(output * 32, vectors), h->stream);
+        const aclError err = Cherk3mSmallUnit(a, c, t, Blocks(output * 32, vectors), h->stream);
+        if (err != ACL_SUCCESS) {
+            OP_LOGE(opName, "Cherk3mSmallUnit failed, err=%d", static_cast<int>(err));
+            return ACLBLAS_STATUS_EXECUTION_FAILED;
+        }
         return ACLBLAS_STATUS_SUCCESS;
     }
     if (UseDirectSmall(t, unitProduct)) {
-        Cherk3mUpdate(a, c, nullptr, t, outBlocks, h->stream);
+        const aclError err = Cherk3mUpdate(a, c, nullptr, t, outBlocks, h->stream);
+        if (err != ACL_SUCCESS) {
+            OP_LOGE(opName, "Cherk3mUpdate failed, err=%d", static_cast<int>(err));
+            return ACLBLAS_STATUS_EXECUTION_FAILED;
+        }
         return ACLBLAS_STATUS_SUCCESS;
     }
     const uint32_t cubes = GetAicCoreCount();

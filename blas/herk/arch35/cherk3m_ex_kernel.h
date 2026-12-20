@@ -9,6 +9,7 @@
  */
 #pragma once
 #include <cstdint>
+#include "acl/acl.h"
 
 struct Cherk3mShape {
     uint32_t n, k, lda, ldc, rows, productLd, parts;
@@ -17,12 +18,14 @@ struct Cherk3mShape {
     uint64_t inputPlane, productPlane; // strides in float elements
     bool netlibOrder;
 };
-void Cherk3mPack(const void* a, void* work, Cherk3mShape t, uint32_t blocks, void* stream);
-void Cherk3mUpdate(const void* a, void* c, const void* products, Cherk3mShape t, uint32_t blocks, void* stream);
-void Cherk3mSmallUnit(const void* a, void* c, Cherk3mShape t, uint32_t blocks, void* stream);
-void Cherk3mPackContiguous(const void* a, void* w, Cherk3mShape t, uint32_t blocks, void* stream);
-void Cherk3mStoreSingle(const void* a, void* c, const void* p, Cherk3mShape t, uint32_t blocks, void* stream);
-void CherkExUnitStore(const void* a, void* c, const void* p, Cherk3mShape t, uint32_t blocks, void* stream);
+// issue #1905: Cherk3m launchers return the launch status (the stale thread error is pre-cleared
+// before the launch); host callers report ACLBLAS_STATUS_EXECUTION_FAILED when it is not ACL_SUCCESS.
+aclError Cherk3mPack(const void* a, void* work, Cherk3mShape t, uint32_t blocks, void* stream);
+aclError Cherk3mUpdate(const void* a, void* c, const void* products, Cherk3mShape t, uint32_t blocks, void* stream);
+aclError Cherk3mSmallUnit(const void* a, void* c, Cherk3mShape t, uint32_t blocks, void* stream);
+aclError Cherk3mPackContiguous(const void* a, void* w, Cherk3mShape t, uint32_t blocks, void* stream);
+aclError Cherk3mStoreSingle(const void* a, void* c, const void* p, Cherk3mShape t, uint32_t blocks, void* stream);
+aclError CherkExUnitStore(const void* a, void* c, const void* p, Cherk3mShape t, uint32_t blocks, void* stream);
 void CherkExOrdered(const void* a, void* c, Cherk3mShape shape, uint32_t blocks, void* stream);
 void CherkExSmallUnit(const void* a, void* c, Cherk3mShape shape, uint32_t cores, void* stream);
 void CherkExDirectGram(const void* a, void* c, Cherk3mShape t, uint32_t blocks, void* stream);

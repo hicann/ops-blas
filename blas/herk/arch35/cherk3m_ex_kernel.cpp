@@ -473,9 +473,11 @@ __global__ __aicore__ void cherk_ex_unit_store(GM_ADDR a, GM_ADDR c, GM_ADDR p, 
     }
 }
 
-void CherkExUnitStore(const void* a, void* c, const void* p, Cherk3mShape t, uint32_t blocks, void* stream)
+aclError CherkExUnitStore(const void* a, void* c, const void* p, Cherk3mShape t, uint32_t blocks, void* stream)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     cherk_ex_unit_store<<<blocks, nullptr, stream>>>((GM_ADDR)a, (GM_ADDR)c, (GM_ADDR)p, t);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }
 
 __global__ __aicore__ void cherk3m_small_unit(GM_ADDR a, GM_ADDR c, Cherk3mShape t)
@@ -485,15 +487,21 @@ __global__ __aicore__ void cherk3m_small_unit(GM_ADDR a, GM_ADDR c, Cherk3mShape
         AscendC::Simt::Dim3(THREADS), (__gm__ const float*)a, (__gm__ float*)c, t, AscendC::GetBlockIdx(),
         AscendC::GetBlockNum());
 }
-void Cherk3mSmallUnit(const void* a, void* c, Cherk3mShape t, uint32_t blocks, void* stream)
+aclError Cherk3mSmallUnit(const void* a, void* c, Cherk3mShape t, uint32_t blocks, void* stream)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     cherk3m_small_unit<<<blocks, nullptr, stream>>>((GM_ADDR)a, (GM_ADDR)c, t);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }
-void Cherk3mPack(const void* a, void* w, Cherk3mShape t, uint32_t blocks, void* stream)
+aclError Cherk3mPack(const void* a, void* w, Cherk3mShape t, uint32_t blocks, void* stream)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     cherk3m_pack<<<blocks, nullptr, stream>>>((GM_ADDR)a, (GM_ADDR)w, t);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }
-void Cherk3mUpdate(const void* a, void* c, const void* p, Cherk3mShape t, uint32_t blocks, void* stream)
+aclError Cherk3mUpdate(const void* a, void* c, const void* p, Cherk3mShape t, uint32_t blocks, void* stream)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     cherk3m_update<<<blocks, nullptr, stream>>>((GM_ADDR)a, (GM_ADDR)c, (GM_ADDR)p, t);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }

@@ -13,7 +13,8 @@
 
 struct CgemmOnchipTilingData;
 
-void Cherk3mOnchip(
+// issue #1905: returns the launch status (stale thread error pre-cleared before the launch).
+aclError Cherk3mOnchip(
     uint32_t blocks, void* stream, uint8_t* a, uint8_t* c, uint8_t* packed, const CgemmOnchipTilingData& t, bool upper,
     bool netlibOrder);
 

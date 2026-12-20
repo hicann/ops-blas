@@ -411,12 +411,14 @@ void gemm_cgemm_products_do(
         ar, ai, br, bi, auxiliaryA, auxiliaryB, t1, t2, t3, t4, tiling, 0);
 }
 
-void gemm_cgemm_triangular_products_do(
+aclError gemm_cgemm_triangular_products_do(
     uint32_t numBlocks, void* stream, GM_ADDR ar, GM_ADDR ai, GM_ADDR br, GM_ADDR bi, GM_ADDR auxiliaryA,
     GM_ADDR auxiliaryB, GM_ADDR t1, GM_ADDR t2, GM_ADDR t3, GM_ADDR t4, const GemmTilingData& tiling, bool upper)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     gemm_cgemm_products_kernel<<<numBlocks, nullptr, stream>>>(
         ar, ai, br, bi, auxiliaryA, auxiliaryB, t1, t2, t3, t4, tiling, upper ? 1U : 2U);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }
 
 namespace cgemm_fused {

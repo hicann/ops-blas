@@ -346,9 +346,11 @@ extern "C" __global__ __aicore__ void cherk3m_onchip_kernel(
     }
 }
 } // namespace cherk_onchip
-void Cherk3mOnchip(
+aclError Cherk3mOnchip(
     uint32_t blocks, void* stream, GM_ADDR a, GM_ADDR c, GM_ADDR packed, const CgemmOnchipTilingData& t, bool upper,
     bool netlibOrder)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     cherk_onchip::cherk3m_onchip_kernel<<<blocks, nullptr, stream>>>(a, c, packed, t, upper, netlibOrder);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }

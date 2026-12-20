@@ -105,6 +105,31 @@ aclblasStatus_t AllocateAlignedWorkspace(aclblasHandle_t handle, size_t bytes, u
     return ACLBLAS_STATUS_SUCCESS;
 }
 
+aclblasStatus_t AllocateCsyrkxPlanes(
+    aclblasHandle_t handle, const CsyrkxTilingData& t, uint64_t elements, size_t* offsets, uint8_t** planes,
+    uint8_t*& riskFlags)
+{
+    size_t bytes = 0;
+    for (uint32_t i = 0; i < 9; ++i) {
+        const uint64_t regionElements =
+            i < 4 ? elements : (i < 8 ? t.partStride * t.parts : uint64_t(t.riskBlocks) * CSYRKX_RISK_SLOT_WORDS);
+        if (!AppendRegion(regionElements, bytes, offsets[i])) {
+            OP_LOGE("aclblasCsyrkx", "workspace exceeds supported size for region %u", i);
+            return ACLBLAS_STATUS_ALLOC_FAILED;
+        }
+    }
+    uint8_t* workspace = nullptr;
+    const auto status = AllocateAlignedWorkspace(handle, bytes, workspace);
+    if (status != ACLBLAS_STATUS_SUCCESS) {
+        return status;
+    }
+    for (uint32_t i = 0; i < 8; ++i) {
+        planes[i] = workspace + offsets[i];
+    }
+    riskFlags = workspace + offsets[8];
+    return ACLBLAS_STATUS_SUCCESS;
+}
+
 aclblasStatus_t LaunchProducts(
     aclblasHandle_t handle, const aclblasComplex* a, const aclblasComplex* b, aclblasComplex* c, CsyrkxTilingData t,
     uint32_t vectors, uint32_t cubes)
@@ -125,25 +150,12 @@ aclblasStatus_t LaunchProducts(
     t.riskBlocks = splitBlocks;
     static_assert(sizeof(uint32_t) == sizeof(float), "Risk metadata uses 32-bit workspace elements");
     size_t offsets[9]{};
-    size_t bytes = 0;
-    for (uint32_t i = 0; i < 9; ++i) {
-        const uint64_t regionElements =
-            i < 4 ? elements : (i < 8 ? t.partStride * t.parts : uint64_t(t.riskBlocks) * CSYRKX_RISK_SLOT_WORDS);
-        if (!AppendRegion(regionElements, bytes, offsets[i])) {
-            OP_LOGE("aclblasCsyrkx", "workspace exceeds supported size for region %u", i);
-            return ACLBLAS_STATUS_ALLOC_FAILED;
-        }
-    }
-    uint8_t* workspace = nullptr;
-    const auto status = AllocateAlignedWorkspace(handle, bytes, workspace);
-    if (status != ACLBLAS_STATUS_SUCCESS) {
-        return status;
-    }
     uint8_t* planes[8];
-    for (uint32_t i = 0; i < 8; ++i) {
-        planes[i] = workspace + offsets[i];
+    uint8_t* riskFlags = nullptr;
+    const auto allocStatus = AllocateCsyrkxPlanes(handle, t, elements, offsets, planes, riskFlags);
+    if (allocStatus != ACLBLAS_STATUS_SUCCESS) {
+        return allocStatus;
     }
-    auto* riskFlags = workspace + offsets[8];
     // Independent deinterleave also bounds every active A/B component. All
     // blocks write their own flag, so workspace reuse needs no flag memset.
     // Both transpose modes deliberately leave imaginary components unchanged.
@@ -154,9 +166,13 @@ aclblasStatus_t LaunchProducts(
     const GemmTilingData product = BuildProductTiling(t, rows, cubes);
     // Col-major swapping transposes the row-major product coordinates; only the
     // opposite tile triangle is needed. Diagonal tiles are masked by epilogue.
-    gemm_cgemm_triangular_products_do(
+    const aclError productsErr = gemm_cgemm_triangular_products_do(
         product.usedCoreNum, handle->stream, planes[0], planes[1], planes[2], planes[3], nullptr, nullptr, planes[4],
         planes[5], planes[6], planes[7], product, !t.upper);
+    if (productsErr != ACL_SUCCESS) {
+        OP_LOGE("aclblasCsyrkx", "gemm_cgemm_triangular_products_do failed, err=%d", static_cast<int>(productsErr));
+        return ACLBLAS_STATUS_EXECUTION_FAILED;
+    }
     const uint32_t outBlocks =
         std::min<uint64_t>(vectors, CeilDiv<uint64_t>(static_cast<uint64_t>(t.n) * t.n, THREADS));
     csyrkx_epilogue_do(
