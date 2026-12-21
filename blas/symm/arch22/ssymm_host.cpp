@@ -19,6 +19,7 @@
 #include "acl/acl.h"
 #include "cann_ops_blas.h"
 #include "common/helper/host_utils.h"
+#include "log/log.h"
 #include "../ssymm_common_types.h"
 #include "../ssymm_common_host.h"
 #include "../ssymm_common_kernel.h"
@@ -148,6 +149,28 @@ bool TryConvertWorkspaceBytes(
 
 } // namespace
 
+// alpha/beta 指针位置校验（issue #1931）：arch22 host 编排按口径仅支持 Host 标量，
+// Device 指针不得在 Host 端解引用，返回明确错误码（与 sspr2 arch22 / arch35 口径一致）。
+// 调用前提：alpha/beta 均非空。
+static aclblasStatus_t ValidateSsymmScalarPtrLocation(const float* alpha, const float* beta)
+{
+    bool alphaIsDevice = false;
+    bool betaIsDevice = false;
+    aclblasStatus_t alphaLocSt = CheckPtrLocation(alpha, &alphaIsDevice);
+    if (alphaLocSt != ACLBLAS_STATUS_SUCCESS) {
+        return alphaLocSt;
+    }
+    aclblasStatus_t betaLocSt = CheckPtrLocation(beta, &betaIsDevice);
+    if (betaLocSt != ACLBLAS_STATUS_SUCCESS) {
+        return betaLocSt;
+    }
+    if (alphaIsDevice || betaIsDevice) {
+        OP_LOGE("aclblasSsymm", "arch22 alpha/beta support host pointer only");
+        return ACLBLAS_STATUS_INVALID_VALUE;
+    }
+    return ACLBLAS_STATUS_SUCCESS;
+}
+
 // 校验公开 aclblasSsymm 入参，并识别 m/n 为 0 的 quick return。
 // 同时检查 uint32_t 下转边界和 host/device buffer 字节数是否可安全计算。
 aclblasStatus_t ValidateSsymmArgs(
@@ -179,6 +202,12 @@ aclblasStatus_t ValidateSsymmArgs(
     // 正常情况下（m>0 且 n>0），所有指针必须非空
     if (alpha == nullptr || beta == nullptr || A == nullptr || B == nullptr || C == nullptr) {
         return ACLBLAS_STATUS_INVALID_VALUE;
+    }
+
+    // alpha/beta 指针位置校验（issue #1931），须在 tiling 计算解引用前拒绝 Device 指针
+    const aclblasStatus_t locSt = ValidateSsymmScalarPtrLocation(alpha, beta);
+    if (locSt != ACLBLAS_STATUS_SUCCESS) {
+        return locSt;
     }
 
     const int64_t aDim = (side == ACLBLAS_SIDE_LEFT) ? m : n;
@@ -992,7 +1021,8 @@ aclblasStatus_t AllocateAndDispatchSsymm(
     return DispatchSsymmBackend(plan, ctx, aDevice, bDevice, cDevice, tilingDevice);
 }
 
-// 当前 host 编排只覆盖 float、row-major、host scalar alpha/beta 的 ssymm 主路径。
+// 当前 host 编排只覆盖 float、row-major、host scalar alpha/beta 的 ssymm 主路径
+// （alpha/beta 指针位置约束由 ValidateSsymmArgs 运行时强制，Device 指针拒绝）。
 // 函数负责校验、建 plan、拷贝输入、下发 tiling，并按 trace 中的 backend 分派执行。
 aclblasStatus_t RunSsymmHostOrchestration(
     aclblasHandle handle, aclblasSideMode_t side, aclblasFillMode_t uplo, int64_t m, int64_t n, const float* alpha,

@@ -25,21 +25,46 @@ class SsymmArch22Test : public BlasTest<SsymmParam> {};
 TEST_F(SsymmArch22Test, NullHandle)
 {
     float alpha = 1.0f;
-    float beta  = 1.0f;
+    float beta = 1.0f;
     // Minimal dummy host buffers to satisfy non-null pointer check in the
     // direct kernel path; handle=nullptr is caught before any pointer deref.
     std::vector<float> a(16, 0.0f);
     std::vector<float> b(16, 0.0f);
     std::vector<float> c(16, 0.0f);
     aclblasStatus_t ret = aclblasSsymm_npu(
-        nullptr, ACLBLAS_SIDE_LEFT, ACLBLAS_LOWER, 4, 4,
-        &alpha, a.data(), 4, b.data(), 4, &beta, c.data(), 4);
+        nullptr, ACLBLAS_SIDE_LEFT, ACLBLAS_LOWER, 4, 4, &alpha, a.data(), 4, b.data(), 4, &beta, c.data(), 4);
     EXPECT_EQ(ret, ACLBLAS_STATUS_HANDLE_IS_NULLPTR);
 }
 
+// issue #1931：alpha/beta 按 arch22 host 编排口径为 Host 内存指针，Device 指针须在
+// 解引用前被指针位置校验拒绝并返回明确错误码（与 sspr2 arch22 / arch35 口径一致），
+// 不得访问设备地址。A/B/C 用合法 Host 缓冲（非空/ld 校验先于位置校验），
+// 被拒绝时不会进入 tiling 计算与资源分配段。
+TEST_F(SsymmArch22Test, DeviceScalarRejected)
+{
+    constexpr int n = 4;
+    const float alphaHost = 1.5f;
+    const float betaHost = 0.5f;
+    std::vector<float> a(16, 0.0f);
+    std::vector<float> b(16, 0.0f);
+    std::vector<float> c(16, 0.0f);
+    void* dAlpha = nullptr;
+    void* dBeta = nullptr;
+    ASSERT_EQ(aclrtMalloc(&dAlpha, sizeof(float), ACL_MEM_MALLOC_HUGE_FIRST), ACL_SUCCESS);
+    ASSERT_EQ(aclrtMalloc(&dBeta, sizeof(float), ACL_MEM_MALLOC_HUGE_FIRST), ACL_SUCCESS);
+    ASSERT_EQ(aclrtMemcpy(dAlpha, sizeof(float), &alphaHost, sizeof(float), ACL_MEMCPY_HOST_TO_DEVICE), ACL_SUCCESS);
+    ASSERT_EQ(aclrtMemcpy(dBeta, sizeof(float), &betaHost, sizeof(float), ACL_MEMCPY_HOST_TO_DEVICE), ACL_SUCCESS);
+
+    const aclblasStatus_t ret = aclblasSsymm_npu(
+        SsymmArch22Test::handle_, ACLBLAS_SIDE_LEFT, ACLBLAS_LOWER, n, n, static_cast<const float*>(dAlpha), a.data(),
+        n, b.data(), n, static_cast<const float*>(dBeta), c.data(), n);
+    aclrtFree(dAlpha);
+    aclrtFree(dBeta);
+    EXPECT_EQ(static_cast<int>(ret), static_cast<int>(ACLBLAS_STATUS_INVALID_VALUE));
+}
+
 INSTANTIATE_TEST_SUITE_P(
-    Ssymm, SsymmArch22Test,
-    ::testing::ValuesIn(GetCasesFromCsv<SsymmParam>(ReplaceFileExtension2Csv(__FILE__))),
+    Ssymm, SsymmArch22Test, ::testing::ValuesIn(GetCasesFromCsv<SsymmParam>(ReplaceFileExtension2Csv(__FILE__))),
     PrintCaseInfoString<SsymmParam>);
 
 // ---- Helper: generate host test data ----
@@ -49,18 +74,20 @@ struct SsymmHostData {
     std::vector<float> cHost;
     std::vector<float> cResult;
     const float* alphaPtr = nullptr;
-    const float* betaPtr  = nullptr;
-    const float* aPtr     = nullptr;
-    const float* bPtr     = nullptr;
-    float*       cPtr     = nullptr;
+    const float* betaPtr = nullptr;
+    const float* aPtr = nullptr;
+    const float* bPtr = nullptr;
+    float* cPtr = nullptr;
 };
 
 static SsymmHostData BuildSsymmHostData(const SsymmParam& p)
 {
     constexpr int64_t kMaxSafeTestElems = 64LL * 1024 * 1024; // 256 MB per matrix
     auto safeElemCount = [](int64_t rows, int64_t cols) -> int64_t {
-        if (rows <= 0 || cols <= 0) return 0;
-        if (rows != 0 && cols > kMaxSafeTestElems / rows) return 0;
+        if (rows <= 0 || cols <= 0)
+            return 0;
+        if (rows != 0 && cols > kMaxSafeTestElems / rows)
+            return 0;
         return rows * cols;
     };
 
@@ -77,23 +104,22 @@ static SsymmHostData BuildSsymmHostData(const SsymmParam& p)
         d.bHost = makeBlasArray(bElemCount, "RANDOM:-10:10", p.randomSeed + 1);
     }
     if (cElemCount > 0) {
-        d.cHost   = makeBlasArray(cElemCount, "RANDOM:-10:10", p.randomSeed + 2);
+        d.cHost = makeBlasArray(cElemCount, "RANDOM:-10:10", p.randomSeed + 2);
         d.cResult = d.cHost;
     }
 
     d.alphaPtr = p.nullAlpha ? nullptr : &p.alpha;
-    d.betaPtr  = p.nullBeta  ? nullptr : &p.beta;
-    d.aPtr     = d.aHost.empty() ? nullptr : d.aHost.data();
-    d.bPtr     = d.bHost.empty() ? nullptr : d.bHost.data();
-    d.cPtr     = d.cResult.empty() ? nullptr : d.cResult.data();
+    d.betaPtr = p.nullBeta ? nullptr : &p.beta;
+    d.aPtr = d.aHost.empty() ? nullptr : d.aHost.data();
+    d.bPtr = d.bHost.empty() ? nullptr : d.bHost.data();
+    d.cPtr = d.cResult.empty() ? nullptr : d.cResult.data();
     return d;
 }
 
 // ---- Helper: check for int overflow before API call ----
 static bool SsymmParamsOverflowInt(const SsymmParam& p)
 {
-    return p.m > INT32_MAX || p.n > INT32_MAX || p.lda > INT32_MAX ||
-           p.ldb > INT32_MAX || p.ldc > INT32_MAX;
+    return p.m > INT32_MAX || p.n > INT32_MAX || p.lda > INT32_MAX || p.ldb > INT32_MAX || p.ldc > INT32_MAX;
 }
 
 TEST_P(SsymmArch22Test, CsvDriven)
@@ -108,11 +134,8 @@ TEST_P(SsymmArch22Test, CsvDriven)
         return;
     }
     aclblasStatus_t ret = aclblasSsymm_npu(
-        SsymmArch22Test::handle_,
-        p.side, p.uplo, p.m, p.n,
-        d.alphaPtr, d.aPtr, p.lda,
-        d.bPtr,     p.ldb,
-        d.betaPtr,  d.cPtr, p.ldc);
+        SsymmArch22Test::handle_, p.side, p.uplo, p.m, p.n, d.alphaPtr, d.aPtr, p.lda, d.bPtr, p.ldb, d.betaPtr, d.cPtr,
+        p.ldc);
 
     // ---- Step 3: verify error code; return early for non-SUCCESS cases ----
     if (p.expectResult != ACLBLAS_STATUS_SUCCESS) {
@@ -126,19 +149,17 @@ TEST_P(SsymmArch22Test, CsvDriven)
     float* goldPtr = cGolden.empty() ? nullptr : cGolden.data();
 
     aclblasSsymm_cpu(
-        SsymmArch22Test::handle_,
-        p.side, p.uplo, p.m, p.n,
-        d.alphaPtr, d.aPtr, p.lda,
-        d.bPtr,     p.ldb,
-        d.betaPtr,  goldPtr, p.ldc);
+        SsymmArch22Test::handle_, p.side, p.uplo, p.m, p.n, d.alphaPtr, d.aPtr, p.lda, d.bPtr, p.ldb, d.betaPtr,
+        goldPtr, p.ldc);
 
     // ---- Step 5: precision comparison (MERE_MARE, community standard) ----
     const size_t cCount = static_cast<size_t>(p.m) * static_cast<size_t>(p.ldc);
-    if (cCount == 0) return;
+    if (cCount == 0)
+        return;
 
     VerifyConfig cfg;
-    cfg.mode           = PrecisionMode::MERE_MARE;
-    cfg.mereThreshold  = (p.mereThreshold > 0.0) ? p.mereThreshold : (1.0 / 8192.0);
+    cfg.mode = PrecisionMode::MERE_MARE;
+    cfg.mereThreshold = (p.mereThreshold > 0.0) ? p.mereThreshold : (1.0 / 8192.0);
     cfg.mareMultiplier = (p.mareMultiplier > 0.0) ? p.mareMultiplier : 10.0;
     EXPECT_TRUE(Verifier::verifyVector(d.cPtr, goldPtr, cCount, 1, cfg, p.caseName));
 }
