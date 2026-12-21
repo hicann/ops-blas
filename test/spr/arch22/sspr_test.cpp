@@ -41,6 +41,25 @@ TEST_F(SsprArch22Test, NullHandle)
     EXPECT_EQ(ret, ACLBLAS_STATUS_HANDLE_IS_NULLPTR);
 }
 
+// issue #1929：alpha 按 API 口径为 Host 内存指针，Device 指针须在解引用前被
+// 指针位置校验拒绝并返回明确错误码（与 sspr2 arch22 / arch35 口径一致），不得访问设备地址。
+// 直接调用 aclblasSspr：被拒绝时不会读取 alpha 值，Host 侧 x/ap 指针不会被引用。
+TEST_F(SsprArch22Test, DeviceAlphaRejected)
+{
+    constexpr int n = 16;
+    const float alphaHost = 2.5f;
+    float x[16] = {0};
+    float ap[136] = {0};
+    void* dAlpha = nullptr;
+    ASSERT_EQ(aclrtMalloc(&dAlpha, sizeof(float), ACL_MEM_MALLOC_HUGE_FIRST), ACL_SUCCESS);
+    ASSERT_EQ(aclrtMemcpy(dAlpha, sizeof(float), &alphaHost, sizeof(float), ACL_MEMCPY_HOST_TO_DEVICE), ACL_SUCCESS);
+
+    const aclblasStatus_t ret =
+        aclblasSspr(SsprArch22Test::handle_, ACLBLAS_UPPER, n, static_cast<const float*>(dAlpha), x, 1, ap);
+    aclrtFree(dAlpha);
+    EXPECT_EQ(static_cast<int>(ret), static_cast<int>(ACLBLAS_STATUS_INVALID_VALUE));
+}
+
 // 校验 CSV 全量行均可被 ReadMap 解析（GetCasesFromCsv 会静默跳过字段数不足的行，
 // 此处用文件数据行数 vs 加载条数比对，防止 CSV 行被静默丢弃）。
 TEST_F(SsprArch22Test, CsvRowCountSanity)
@@ -62,8 +81,7 @@ TEST_F(SsprArch22Test, CsvRowCountSanity)
     ASSERT_GE(dataLines, static_cast<size_t>(1)); // 扣除表头
     dataLines -= 1;
 
-    EXPECT_EQ(cases.size(), dataLines)
-        << "CSV rows silently skipped during parsing (field count mismatch?).";
+    EXPECT_EQ(cases.size(), dataLines) << "CSV rows silently skipped during parsing (field count mismatch?).";
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -86,8 +104,7 @@ std::vector<float> MakeApHost(const SsprParam& p)
 }
 
 // Precision verification; the three caliber branches and their order are fixed.
-void VerifyCsvResult(const SsprParam& p, const float* apPtr, const std::vector<float>& golden,
-                     size_t apLen)
+void VerifyCsvResult(const SsprParam& p, const float* apPtr, const std::vector<float>& golden, size_t apLen)
 {
     VerifyConfig cfg;
     if (p.alpha == 0.0f && !p.alphaNull) {

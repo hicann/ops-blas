@@ -265,8 +265,22 @@ aclblasStatus_t aclblasSspr(
         return ctx.st;
     }
 
-    // alpha is a Host-memory float32 scalar pointer: dereference directly into tiling,
-    // no Device read-back.
+    // alpha pointer location (issue #1929): alpha is host memory per the API contract; a
+    // Device pointer must not be dereferenced on the host, so it is rejected with an
+    // explicit error code before any dereference (same guard as the sspr2 arch22 host
+    // path, issue #1890).
+    bool alphaIsDevice = false;
+    aclblasStatus_t alphaLocSt = CheckPtrLocation(alpha, &alphaIsDevice);
+    if (alphaLocSt != ACLBLAS_STATUS_SUCCESS) {
+        return alphaLocSt;
+    }
+    if (alphaIsDevice) {
+        OP_LOGE("aclblasSspr", "arch22 alpha supports host pointer only");
+        return ACLBLAS_STATUS_INVALID_VALUE;
+    }
+
+    // alpha is a Host-memory float32 scalar pointer (Device pointers rejected above):
+    // dereference directly into tiling, no Device read-back.
     float alphaVal = *alpha;
     uint32_t aivCoreNum = 0;
     if (!SsprPostAlphaChecks(alphaVal, x, ap, &ctx.st, &aivCoreNum)) {
