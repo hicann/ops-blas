@@ -34,6 +34,8 @@ function(_ops_blas_preflight_reference)
     endif()
     set(_directory "${CMAKE_BINARY_DIR}/reference-blas-preflight")
     set(_executable "${_directory}/reference_blas_probe")
+    # The preflight executes the copied target even if the toolchain defaults to archives.
+    set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)
     unset(_compiled CACHE)
     try_compile(_compiled "${_directory}/build"
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../scripts/reference_blas/probe.cpp"
