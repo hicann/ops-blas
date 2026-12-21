@@ -283,6 +283,66 @@ static int RunSspmvCase(const TestCase& tc, aclblasHandle_t handle, aclrtStream 
     return 0;
 }
 
+// H2D 单缓冲分配+拷贝（失败时释放并置空，返回 aclError）。
+static aclError AllocAndCopyH2D(void** dst, const void* src, size_t bytes)
+{
+    aclError ret = aclrtMalloc(dst, bytes, ACL_MEM_MALLOC_HUGE_FIRST);
+    if (ret != ACL_SUCCESS)
+        return ret;
+    ret = aclrtMemcpy(*dst, bytes, src, bytes, ACL_MEMCPY_HOST_TO_DEVICE);
+    if (ret != ACL_SUCCESS) {
+        aclrtFree(*dst);
+        *dst = nullptr;
+    }
+    return ret;
+}
+
+// issue #1930：alpha/beta 按 API 口径为 Host 内存指针，Device 指针须在 tiling 计算解引用前
+// 被指针位置校验拒绝并返回明确错误码（与 chpmv arch22 / sspr2 arch22 口径一致），不得访问设备地址。
+// AP/x/y 使用合法 Device 缓冲（非空检查先于位置校验），被拒绝时不会进入 tiling 计算。
+static int RunSspmvDeviceScalarCase(aclblasHandle_t handle)
+{
+    std::cout << "  device alpha/beta rejection ... " << std::flush;
+    constexpr uint32_t n = 16;
+    const float alphaHost = 1.5f;
+    const float betaHost = 0.5f;
+    const std::vector<float> apHost(static_cast<size_t>(n) * (n + 1U) / 2U, 0.1f);
+    const std::vector<float> xHost(n, 0.2f);
+    const std::vector<float> yHost(n, 0.3f);
+
+    enum BufIdx { B_ALPHA = 0, B_BETA, B_AP, B_X, B_Y, B_COUNT };
+    void* allocs[B_COUNT] = {nullptr, nullptr, nullptr, nullptr, nullptr};
+    const void* srcs[B_COUNT] = {&alphaHost, &betaHost, apHost.data(), xHost.data(), yHost.data()};
+    const size_t sizes[B_COUNT] = {
+        sizeof(float), sizeof(float), apHost.size() * sizeof(float), xHost.size() * sizeof(float),
+        yHost.size() * sizeof(float)};
+
+    aclError ret = ACL_SUCCESS;
+    for (int i = 0; i < B_COUNT && ret == ACL_SUCCESS; ++i) {
+        ret = AllocAndCopyH2D(&allocs[i], srcs[i], sizes[i]);
+    }
+    if (ret != ACL_SUCCESS) {
+        std::cout << "SKIPPED: device alloc/memcpy ERROR " << ret << std::endl;
+        for (void* p : allocs)
+            aclrtFree(p);
+        return 0;
+    }
+
+    const aclblasStatus_t blasRet = aclblasSspmv(
+        handle, ACLBLAS_UPPER, static_cast<int>(n), static_cast<const float*>(allocs[B_ALPHA]),
+        static_cast<const float*>(allocs[B_AP]), static_cast<const float*>(allocs[B_X]), 1,
+        static_cast<const float*>(allocs[B_BETA]), static_cast<float*>(allocs[B_Y]), 1);
+    for (void* p : allocs)
+        aclrtFree(p);
+    if (blasRet != ACLBLAS_STATUS_INVALID_VALUE) {
+        std::cout << "FAILED: expected " << static_cast<int>(ACLBLAS_STATUS_INVALID_VALUE) << " got "
+                  << static_cast<int>(blasRet) << std::endl;
+        return 1;
+    }
+    std::cout << "PASSED" << std::endl;
+    return 0;
+}
+
 int32_t main(int32_t argc, char* argv[])
 {
     (void)argc;
@@ -324,6 +384,9 @@ int32_t main(int32_t argc, char* argv[])
         if (RunSspmvCase(tc, handle, stream) != 0)
             ++failed;
     }
+    // issue #1930 device-scalar rejection（不计入表驱动 total）
+    if (RunSspmvDeviceScalarCase(handle) != 0)
+        ++failed;
     std::cout << "\nResults: " << (total - failed) << "/" << total << " passed" << std::endl;
 
     aclblasDestroy(handle);

@@ -13,6 +13,8 @@
 #include "cann_ops_blas.h"
 #include "cann_ops_blas_common.h"
 #include "common/helper/aclblas_handle_internal.h"
+#include "common/helper/host_utils.h"
+#include "log/log.h"
 #include "sspmv_tiling_data.h"
 #include "sspmv_kernel.h"
 
@@ -67,6 +69,21 @@ aclblasStatus_t aclblasSspmv(
     if (alpha == nullptr || beta == nullptr || AP == nullptr || x == nullptr || y == nullptr) {
         return ACLBLAS_STATUS_INVALID_VALUE;
     }
+
+    // alpha/beta pointer location (issue #1930): both are host memory per the API contract
+    // (README); Device pointers must not be dereferenced on the host, so they are rejected
+    // with an explicit error code before the tiling computation dereferences them (same
+    // guard as chpmv arch22 / sspr2 arch22).
+    bool alphaIsDevice = false;
+    bool betaIsDevice = false;
+    const aclblasStatus_t alphaLocSt = CheckPtrLocation(alpha, &alphaIsDevice);
+    CHECK_RET(alphaLocSt == ACLBLAS_STATUS_SUCCESS, OP_LOGE("aclblasSspmv", "alpha/beta scalar location query failed");
+              return alphaLocSt);
+    const aclblasStatus_t betaLocSt = CheckPtrLocation(beta, &betaIsDevice);
+    CHECK_RET(betaLocSt == ACLBLAS_STATUS_SUCCESS, OP_LOGE("aclblasSspmv", "alpha/beta scalar location query failed");
+              return betaLocSt);
+    CHECK_RET(!alphaIsDevice && !betaIsDevice, OP_LOGE("aclblasSspmv", "arch22 alpha/beta support host pointer only");
+              return ACLBLAS_STATUS_INVALID_VALUE);
 
     auto* h = handle;
     aclrtStream useStream = h->stream;
