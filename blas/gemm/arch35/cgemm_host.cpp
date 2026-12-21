@@ -359,7 +359,7 @@ static aclblasStatus_t AllocateCgemmWorkspace(CgemmLaunchContext& context, Cgemm
     return ACLBLAS_STATUS_SUCCESS;
 }
 
-static void LaunchCgemmDeinterleave(const CgemmLaunchContext& context, const CgemmWorkspaceLayout& layout)
+static aclblasStatus_t LaunchCgemmDeinterleave(const CgemmLaunchContext& context, const CgemmWorkspaceLayout& layout)
 {
     const uint32_t blocks = std::min<uint64_t>(
         context.vectorCores, CeilDiv<uint64_t>(layout.aElements + layout.bElements, CGEMM_SIMT_THREADS));
@@ -379,10 +379,15 @@ static void LaunchCgemmDeinterleave(const CgemmLaunchContext& context, const Cge
     tiling.standardThreeProducts = context.forceThreeProducts && layout.threeProducts && layout.fusedTile == 0;
     tiling.conjugateA = context.transa == ACLBLAS_OP_C ? 1 : 0;
     tiling.conjugateB = context.transb == ACLBLAS_OP_C ? 1 : 0;
-    gemm_cgemm_deinterleave_do(
+    const aclError launchErr = gemm_cgemm_deinterleave_do(
         blocks, context.stream, reinterpret_cast<uint8_t*>(const_cast<aclblasComplex*>(context.a)),
         reinterpret_cast<uint8_t*>(const_cast<aclblasComplex*>(context.b)), layout.realA, layout.imagA, layout.realB,
         layout.imagB, layout.auxiliaryA, layout.auxiliaryB, tiling);
+    if (launchErr != ACL_SUCCESS) {
+        OP_LOGE("aclblasCgemm", "gemm_cgemm_deinterleave_do launch failed: %d", static_cast<int>(launchErr));
+        return ACLBLAS_STATUS_EXECUTION_FAILED;
+    }
+    return ACLBLAS_STATUS_SUCCESS;
 }
 
 static GemmTilingData PrepareCgemmTiling(const CgemmLaunchContext& context, const CgemmWorkspaceLayout& layout)
@@ -407,7 +412,7 @@ static GemmTilingData PrepareCgemmTiling(const CgemmLaunchContext& context, cons
     return tiling;
 }
 
-static void LaunchCgemmEpilogue(const CgemmLaunchContext& context, const CgemmWorkspaceLayout& layout)
+static aclblasStatus_t LaunchCgemmEpilogue(const CgemmLaunchContext& context, const CgemmWorkspaceLayout& layout)
 {
     const uint64_t outputElements = static_cast<uint64_t>(context.m) * context.n;
     const uint32_t blocks =
@@ -434,11 +439,16 @@ static void LaunchCgemmEpilogue(const CgemmLaunchContext& context, const CgemmWo
         tiling.referenceTransA = static_cast<uint8_t>(context.transa);
         tiling.referenceTransB = static_cast<uint8_t>(context.transb);
     }
-    gemm_cgemm_epilogue_do(
+    const aclError launchErr = gemm_cgemm_epilogue_do(
         blocks, context.stream, layout.temp1, layout.temp2, layout.temp3, layout.temp4,
         reinterpret_cast<uint8_t*>(context.c), tiling,
         reinterpret_cast<uint8_t*>(const_cast<aclblasComplex*>(context.a)),
         reinterpret_cast<uint8_t*>(const_cast<aclblasComplex*>(context.b)));
+    if (launchErr != ACL_SUCCESS) {
+        OP_LOGE("aclblasCgemm", "gemm_cgemm_epilogue_do launch failed: %d", static_cast<int>(launchErr));
+        return ACLBLAS_STATUS_EXECUTION_FAILED;
+    }
+    return ACLBLAS_STATUS_SUCCESS;
 }
 
 static bool UseCgemmOnchipInput(const CgemmLaunchContext& context)
@@ -452,7 +462,7 @@ static bool UseCgemmOnchipInput(const CgemmLaunchContext& context)
            context.k <= static_cast<int>(shortDepth);
 }
 
-static void LaunchCgemmOnchipInput(const CgemmLaunchContext& context)
+static aclblasStatus_t LaunchCgemmOnchipInput(const CgemmLaunchContext& context)
 {
     CgemmOnchipTilingData t{
         static_cast<uint32_t>(context.m),
@@ -468,9 +478,14 @@ static void LaunchCgemmOnchipInput(const CgemmLaunchContext& context)
     const uint64_t tiles = static_cast<uint64_t>(CeilDiv(context.m, static_cast<int>(CGEMM_FUSED_TILE))) *
                            CeilDiv(context.n, static_cast<int>(CGEMM_FUSED_TILE));
     const uint32_t blocks = std::min<uint64_t>(context.cubeCores, tiles);
-    gemm_cgemm_onchip_do(
+    const aclError launchErr = gemm_cgemm_onchip_do(
         blocks, context.stream, reinterpret_cast<uint8_t*>(const_cast<aclblasComplex*>(context.a)),
         reinterpret_cast<uint8_t*>(const_cast<aclblasComplex*>(context.b)), reinterpret_cast<uint8_t*>(context.c), t);
+    if (launchErr != ACL_SUCCESS) {
+        OP_LOGE("aclblasCgemm", "gemm_cgemm_onchip_do launch failed: %d", static_cast<int>(launchErr));
+        return ACLBLAS_STATUS_EXECUTION_FAILED;
+    }
+    return ACLBLAS_STATUS_SUCCESS;
 }
 
 static aclblasStatus_t PrepareCgemmWorkspaceLayout(CgemmLaunchContext& context, CgemmWorkspaceLayout& layout)
@@ -500,11 +515,64 @@ static aclblasStatus_t PrepareCgemmWorkspaceLayout(CgemmLaunchContext& context, 
     return CalculateCgemmWorkspaceSizes(context, layout, false) ? ACLBLAS_STATUS_SUCCESS : ACLBLAS_STATUS_INVALID_VALUE;
 }
 
+// Post-deinterleave dispatch: fused-tile (3m path / fused) or products+epilogue.
+// issue #1915: every launch is status-checked here.
+static aclblasStatus_t LaunchCgemmProductsPath(
+    const CgemmLaunchContext& context, const CgemmWorkspaceLayout& layout, const GemmTilingData& tiling)
+{
+    if (layout.fusedTile != 0) {
+        GemmTilingData fusedTiling = tiling;
+        fusedTiling.baseM = layout.fusedTile;
+        fusedTiling.baseN = layout.fusedTile;
+        const uint64_t tiles = static_cast<uint64_t>(CeilDiv(context.m, static_cast<int>(layout.fusedTile))) *
+                               CeilDiv(context.n, static_cast<int>(layout.fusedTile));
+        fusedTiling.usedCoreNum = std::min<uint64_t>(tiles, context.cubeCores);
+        // The output keeps the caller's column stride, including padding.
+        fusedTiling.ldc = context.ldc;
+        if (layout.correctRounding) {
+            const aclError pathErr = gemm_cgemm3m_path_do(
+                fusedTiling.usedCoreNum, context.stream, layout.realA, layout.imagA, layout.realB, layout.imagB,
+                layout.auxiliaryA, layout.auxiliaryB, reinterpret_cast<uint8_t*>(context.c), layout.path, fusedTiling);
+            if (pathErr != ACL_SUCCESS) {
+                OP_LOGE("aclblasCgemm", "gemm_cgemm3m_path_do launch failed: %d", static_cast<int>(pathErr));
+                return ACLBLAS_STATUS_EXECUTION_FAILED;
+            }
+            const char ta = context.transa == ACLBLAS_OP_N ? 'N' : context.transa == ACLBLAS_OP_T ? 'T' : 'C';
+            const char tb = context.transb == ACLBLAS_OP_N ? 'N' : context.transb == ACLBLAS_OP_T ? 'T' : 'C';
+            const aclError roundingErr = gemm_cgemm3m_rounding_do(
+                context.vectorCores, context.stream, reinterpret_cast<uint8_t*>(const_cast<aclblasComplex*>(context.a)),
+                reinterpret_cast<uint8_t*>(const_cast<aclblasComplex*>(context.b)),
+                reinterpret_cast<uint8_t*>(context.c), layout.energy, layout.selected, layout.selectedCounts, context.n,
+                CGEMM_ROUNDING_CONFIDENCE, layout.packed, layout.path, ta, tb);
+            if (roundingErr != ACL_SUCCESS) {
+                OP_LOGE("aclblasCgemm", "gemm_cgemm3m_rounding_do launch failed: %d", static_cast<int>(roundingErr));
+                return ACLBLAS_STATUS_EXECUTION_FAILED;
+            }
+            return ACLBLAS_STATUS_SUCCESS;
+        }
+        const aclError fusedErr = gemm_cgemm_fused_do(
+            fusedTiling.usedCoreNum, context.stream, layout.realA, layout.imagA, layout.realB, layout.imagB,
+            layout.auxiliaryA, layout.auxiliaryB, reinterpret_cast<uint8_t*>(context.c), fusedTiling);
+        if (fusedErr != ACL_SUCCESS) {
+            OP_LOGE("aclblasCgemm", "gemm_cgemm_fused_do launch failed: %d", static_cast<int>(fusedErr));
+            return ACLBLAS_STATUS_EXECUTION_FAILED;
+        }
+        return ACLBLAS_STATUS_SUCCESS;
+    }
+    const aclError productsErr = gemm_cgemm_products_do(
+        tiling.usedCoreNum, context.stream, layout.realA, layout.imagA, layout.realB, layout.imagB, layout.auxiliaryA,
+        layout.auxiliaryB, layout.temp1, layout.temp2, layout.temp3, layout.temp4, tiling);
+    if (productsErr != ACL_SUCCESS) {
+        OP_LOGE("aclblasCgemm", "gemm_cgemm_products_do launch failed: %d", static_cast<int>(productsErr));
+        return ACLBLAS_STATUS_EXECUTION_FAILED;
+    }
+    return LaunchCgemmEpilogue(context, layout);
+}
+
 static aclblasStatus_t LaunchGeneralCgemm(CgemmLaunchContext& context)
 {
     if (!context.forceGaussProducts && UseCgemmOnchipInput(context)) {
-        LaunchCgemmOnchipInput(context);
-        return ACLBLAS_STATUS_SUCCESS;
+        return LaunchCgemmOnchipInput(context);
     }
     CgemmWorkspaceLayout layout{};
     const aclblasStatus_t layoutStatus = PrepareCgemmWorkspaceLayout(context, layout);
@@ -515,39 +583,12 @@ static aclblasStatus_t LaunchGeneralCgemm(CgemmLaunchContext& context)
     if (status != ACLBLAS_STATUS_SUCCESS) {
         return status;
     }
-    LaunchCgemmDeinterleave(context, layout);
-    GemmTilingData tiling = PrepareCgemmTiling(context, layout);
-    if (layout.fusedTile != 0) {
-        tiling.baseM = layout.fusedTile;
-        tiling.baseN = layout.fusedTile;
-        const uint64_t tiles = static_cast<uint64_t>(CeilDiv(context.m, static_cast<int>(layout.fusedTile))) *
-                               CeilDiv(context.n, static_cast<int>(layout.fusedTile));
-        tiling.usedCoreNum = std::min<uint64_t>(tiles, context.cubeCores);
-        // The output keeps the caller's column stride, including padding.
-        tiling.ldc = context.ldc;
-        if (layout.correctRounding) {
-            gemm_cgemm3m_path_do(
-                tiling.usedCoreNum, context.stream, layout.realA, layout.imagA, layout.realB, layout.imagB,
-                layout.auxiliaryA, layout.auxiliaryB, reinterpret_cast<uint8_t*>(context.c), layout.path, tiling);
-            const char ta = context.transa == ACLBLAS_OP_N ? 'N' : context.transa == ACLBLAS_OP_T ? 'T' : 'C';
-            const char tb = context.transb == ACLBLAS_OP_N ? 'N' : context.transb == ACLBLAS_OP_T ? 'T' : 'C';
-            gemm_cgemm3m_rounding_do(
-                context.vectorCores, context.stream, reinterpret_cast<uint8_t*>(const_cast<aclblasComplex*>(context.a)),
-                reinterpret_cast<uint8_t*>(const_cast<aclblasComplex*>(context.b)),
-                reinterpret_cast<uint8_t*>(context.c), layout.energy, layout.selected, layout.selectedCounts, context.n,
-                CGEMM_ROUNDING_CONFIDENCE, layout.packed, layout.path, ta, tb);
-            return ACLBLAS_STATUS_SUCCESS;
-        }
-        gemm_cgemm_fused_do(
-            tiling.usedCoreNum, context.stream, layout.realA, layout.imagA, layout.realB, layout.imagB,
-            layout.auxiliaryA, layout.auxiliaryB, reinterpret_cast<uint8_t*>(context.c), tiling);
-        return ACLBLAS_STATUS_SUCCESS;
+    const aclblasStatus_t deintStatus = LaunchCgemmDeinterleave(context, layout);
+    if (deintStatus != ACLBLAS_STATUS_SUCCESS) {
+        return deintStatus;
     }
-    gemm_cgemm_products_do(
-        tiling.usedCoreNum, context.stream, layout.realA, layout.imagA, layout.realB, layout.imagB, layout.auxiliaryA,
-        layout.auxiliaryB, layout.temp1, layout.temp2, layout.temp3, layout.temp4, tiling);
-    LaunchCgemmEpilogue(context, layout);
-    return ACLBLAS_STATUS_SUCCESS;
+    const GemmTilingData tiling = PrepareCgemmTiling(context, layout);
+    return LaunchCgemmProductsPath(context, layout, tiling);
 }
 
 static aclblasStatus_t LaunchCgemmKernel(
@@ -657,8 +698,12 @@ static aclblasStatus_t HandleCgemmAlphaZero(
     tiling.betaImag = betaVal.imag();
     tiling.alphaZero = 1;
     tiling.betaZero = betaVal == std::complex<float>(0.0f, 0.0f) ? 1 : 0;
-    gemm_cgemm_epilogue_do(
+    const aclError launchErr = gemm_cgemm_epilogue_do(
         vecBlocks, h->stream, nullptr, nullptr, nullptr, nullptr, reinterpret_cast<uint8_t*>(C), tiling);
+    if (launchErr != ACL_SUCCESS) {
+        OP_LOGE(opName, "gemm_cgemm_epilogue_do launch failed: %d", static_cast<int>(launchErr));
+        return ACLBLAS_STATUS_EXECUTION_FAILED;
+    }
     return ACLBLAS_STATUS_SUCCESS;
 }
 
@@ -783,9 +828,13 @@ aclblasStatus_t LaunchCgemm3mOnchipBatches(
         return ACLBLAS_STATUS_INTERNAL_ERROR;
     }
     const uint64_t tiles = uint64_t(CeilDiv(m, int(CGEMM_FUSED_TILE))) * CeilDiv(n, int(CGEMM_FUSED_TILE)) * batch;
-    gemm_cgemm_onchip_do(
+    const aclError launchErr = gemm_cgemm_onchip_do(
         std::min<uint64_t>(cores, tiles), handle->stream, reinterpret_cast<uint8_t*>(const_cast<aclblasComplex*>(a)),
         reinterpret_cast<uint8_t*>(const_cast<aclblasComplex*>(b)), reinterpret_cast<uint8_t*>(c), t);
+    if (launchErr != ACL_SUCCESS) {
+        OP_LOGE("aclblasCgemm3mStridedBatched", "gemm_cgemm_onchip_do launch failed: %d", static_cast<int>(launchErr));
+        return ACLBLAS_STATUS_EXECUTION_FAILED;
+    }
     return ACLBLAS_STATUS_SUCCESS;
 }
 #endif

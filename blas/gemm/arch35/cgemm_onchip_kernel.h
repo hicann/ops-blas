@@ -353,8 +353,10 @@ extern "C" __global__ __aicore__ void gemm_cgemm_onchip_kernel(GM_ADDR a, GM_ADD
 }
 } // namespace cgemm_onchip
 
-void gemm_cgemm_onchip_do(
+aclError gemm_cgemm_onchip_do(
     uint32_t blocks, void* stream, GM_ADDR a, GM_ADDR b, GM_ADDR c, const CgemmOnchipTilingData& t)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     cgemm_onchip::gemm_cgemm_onchip_kernel<<<blocks, nullptr, stream>>>(a, b, c, t);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }

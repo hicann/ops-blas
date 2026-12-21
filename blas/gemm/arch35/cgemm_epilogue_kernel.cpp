@@ -332,11 +332,13 @@ extern "C" __global__ __aicore__ void gemm_cgemm_epilogue_kernel(
 }
 
 } // namespace cgemm_epilogue
-void gemm_cgemm_epilogue_do(
+aclError gemm_cgemm_epilogue_do(
     uint32_t numBlocks, void* stream, GM_ADDR t1, GM_ADDR t2, GM_ADDR t3, GM_ADDR t4, GM_ADDR cInOut,
     const CgemmEpilogueTilingData& tilingData, GM_ADDR originalA, GM_ADDR originalB)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     cgemm_epilogue::gemm_cgemm_epilogue_kernel<<<numBlocks, nullptr, stream>>>(
         t1, t2, t3, t4, cInOut, tilingData, originalA, originalB);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }
 #endif

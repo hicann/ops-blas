@@ -158,12 +158,14 @@ extern "C" __global__ __aicore__ void gemm_cgemm_deinterleave_kernel(
 
 } // namespace cgemm_deinterleave
 
-void gemm_cgemm_deinterleave_do(
+aclError gemm_cgemm_deinterleave_do(
     uint32_t numBlocks, void* stream, GM_ADDR a, GM_ADDR b, GM_ADDR ar, GM_ADDR ai, GM_ADDR br, GM_ADDR bi,
     GM_ADDR auxiliaryA, GM_ADDR auxiliaryB, const CgemmDeinterleaveTilingData& tilingData)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     cgemm_deinterleave::gemm_cgemm_deinterleave_kernel<<<numBlocks, nullptr, stream>>>(
         a, b, ar, ai, br, bi, auxiliaryA, auxiliaryB, tilingData);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }
 
 #endif

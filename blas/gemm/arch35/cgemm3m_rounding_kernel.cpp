@@ -11,6 +11,7 @@
 #include "common/helper/devkit_version_compat.h"
 #if ASC_DEVKIT_GE_9_1
 #include "kernel_operator.h"
+#include "acl/acl.h"
 #include "cgemm_tiling_data.h"
 #include "simt_api/asc_simt.h"
 #include "c_api/asc_simd.h"
@@ -471,10 +472,13 @@ extern "C" __global__ __aicore__ void cgemm3m_permute_kernel(
     }
 }
 
-void gemm_cgemm3m_rounding_do(
+aclError gemm_cgemm3m_rounding_do(
     uint32_t blocks, void* stream, GM_ADDR a, GM_ADDR b, GM_ADDR c, GM_ADDR energy, GM_ADDR list, GM_ADDR counts,
     uint32_t n, float confidence, GM_ADDR packed, GM_ADDR path, char ta, char tb)
 {
+    // Drain any stale thread-level error so the post-launch check only reports
+    // this pipeline's own launch failures (issue #1181 precedent).
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     GM_ADDR aReady = a;
     GM_ADDR bReady = b;
     if (ta == 'N') {
@@ -494,6 +498,7 @@ void gemm_cgemm3m_rounding_do(
     const uint32_t dynUbSize = CGEMM_SELECT_UB_BYTES;
     cgemm3m_select_kernel<<<blocks, dynUbSize, stream>>>(c, energy, list, counts, n, confidence, path);
     cgemm3m_prefix_recompute_kernel<<<blocks, nullptr, stream>>>(permutedA, permutedB, c, list, counts, n);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }
 
 #endif

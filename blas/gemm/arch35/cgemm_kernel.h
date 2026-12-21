@@ -14,11 +14,13 @@
 #include "cgemm_tiling_data.h"
 #include "gemm_kernel.h"
 
-void gemm_cgemm_deinterleave_do(
+// Cgemm kernel launchers. Each launcher returns the thread-level launch status
+// (issue #1915, aligned with gemm_cgemm_triangular_products_do / issue #1905).
+aclError gemm_cgemm_deinterleave_do(
     uint32_t numBlocks, void* stream, GM_ADDR a, GM_ADDR b, GM_ADDR ar, GM_ADDR ai, GM_ADDR br, GM_ADDR bi,
     GM_ADDR auxiliaryA, GM_ADDR auxiliaryB, const CgemmDeinterleaveTilingData& tilingData);
 
-void gemm_cgemm_products_do(
+aclError gemm_cgemm_products_do(
     uint32_t numBlocks, void* stream, GM_ADDR ar, GM_ADDR ai, GM_ADDR br, GM_ADDR bi, GM_ADDR auxiliaryA,
     GM_ADDR auxiliaryB, GM_ADDR t1, GM_ADDR t2, GM_ADDR t3, GM_ADDR t4, const GemmTilingData& tilingData);
 
@@ -35,18 +37,18 @@ aclError gemm_cgemm_triangular_products_do(
     uint32_t numBlocks, void* stream, GM_ADDR ar, GM_ADDR ai, GM_ADDR br, GM_ADDR bi, GM_ADDR auxiliaryA,
     GM_ADDR auxiliaryB, GM_ADDR t1, GM_ADDR t2, GM_ADDR t3, GM_ADDR t4, const GemmTilingData& tilingData, bool upper);
 
-void gemm_cgemm_epilogue_do(
+aclError gemm_cgemm_epilogue_do(
     uint32_t numBlocks, void* stream, GM_ADDR t1, GM_ADDR t2, GM_ADDR t3, GM_ADDR t4, GM_ADDR cInOut,
     const CgemmEpilogueTilingData& tilingData, GM_ADDR originalA = nullptr, GM_ADDR originalB = nullptr);
 
-void gemm_cgemm_fused_do(
+aclError gemm_cgemm_fused_do(
     uint32_t, void*, GM_ADDR, GM_ADDR, GM_ADDR, GM_ADDR, GM_ADDR, GM_ADDR, GM_ADDR, const GemmTilingData&);
 
-void gemm_cgemm_onchip_do(uint32_t, void*, GM_ADDR, GM_ADDR, GM_ADDR, const CgemmOnchipTilingData&);
+aclError gemm_cgemm_onchip_do(uint32_t, void*, GM_ADDR, GM_ADDR, GM_ADDR, const CgemmOnchipTilingData&);
 
-void gemm_cgemm3m_path_do(
+aclError gemm_cgemm3m_path_do(
     uint32_t, void*, GM_ADDR, GM_ADDR, GM_ADDR, GM_ADDR, GM_ADDR, GM_ADDR, GM_ADDR, GM_ADDR, const GemmTilingData&);
 
-void gemm_cgemm3m_rounding_do(
+aclError gemm_cgemm3m_rounding_do(
     uint32_t, void*, GM_ADDR, GM_ADDR, GM_ADDR, GM_ADDR, GM_ADDR, GM_ADDR, uint32_t, float, GM_ADDR, GM_ADDR, char,
     char);
