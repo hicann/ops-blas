@@ -47,6 +47,7 @@ Host 回归：python3 -m unittest discover -s scripts/ci/tests -p "test_*.py"
 import csv
 import glob
 import os
+import re
 import sys
 
 # 组内保留上限与下限
@@ -153,16 +154,17 @@ def find_csv(op, soc_arch):
         suite = "lt_matmul" if soc_arch == "arch22" else "blasLtMatmul"
         path = os.path.join("test", suite, soc_arch, f"{op}_test.csv")
         return path if os.path.isfile(path) else None
-    # 优先当前 SOC 的 arch 子目录 CSV；退化到任意 arch/根 CSV
-    patterns = [
-        os.path.join("test", "**", soc_arch, f"{op}_test.csv"),
-        os.path.join("test", "**", f"{op}_test.csv"),
-    ]
-    for pat in patterns:
-        hits = sorted(glob.glob(pat, recursive=True))
-        # 家族目录下同名 CSV 可能多个 arch，优先精确 arch 已在上面
-        if hits:
-            return hits[0]
+    # issue #1828: 优先目标架构的 CSV，其次不区分架构的公共 CSV；
+    # 仅剩其他架构的专用 CSV 时不误选（用例名写进本架构过滤器会匹配不到
+    # 任何用例），返回 None 交由调用方走既有 op:ALL 全量回退。
+    candidates = sorted(glob.glob(os.path.join("test", "**", f"{op}_test.csv"), recursive=True))
+    for path in candidates:
+        if os.path.basename(os.path.dirname(path)) == soc_arch:
+            return path
+    for path in candidates:
+        directories = path.split(os.sep)[:-1]
+        if not any(re.fullmatch(r"arch[0-9]+", directory) for directory in directories):
+            return path
     return None
 
 

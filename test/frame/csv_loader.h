@@ -22,6 +22,7 @@
 #include <gtest/gtest.h>
 
 #include "fill.h"
+#include "num_parse.h"
 #include "acl/acl.h"
 #include "cann_ops_blas.h"
 
@@ -64,15 +65,9 @@ inline std::vector<std::string> CsvSplitLine(const std::string& line)
     return fields;
 }
 
-// ── GetCasesFromCsv<T>: parse CSV, construct one T(csv_map) per data row ──
-template <typename T>
-inline std::vector<T> GetCasesFromCsv(const std::string& csvPath)
+// ── CSV 头行读取：跳过 BOM/空行/注释行，返回首个有效表头行 ──
+inline std::string ReadCsvHeaderLine(std::ifstream& ifs, const std::string& csvPath)
 {
-    std::ifstream ifs(csvPath);
-    if (!ifs.is_open()) {
-        throw std::runtime_error("Cannot open CSV file: " + csvPath);
-    }
-
     std::string headerLine;
     bool hasHeader = false;
     while (std::getline(ifs, headerLine)) {
@@ -88,7 +83,54 @@ inline std::vector<T> GetCasesFromCsv(const std::string& csvPath)
     if (!hasHeader) {
         throw std::runtime_error("CSV file has no header: " + csvPath);
     }
-    auto keys = CsvSplitLine(headerLine);
+    return headerLine;
+}
+
+// ── 数据行字段数校验：缺列跳过（返回 false），多列告警后仍按表头前缀解析 ──
+inline bool CheckCsvRowFieldCount(const std::vector<std::string>& values, size_t keyCount, size_t lineNo)
+{
+    if (values.size() < keyCount) {
+        // issue #607: 残缺行（字段数少于表头）不得静默跳过——用例无声消失导致覆盖丢失，
+        // 编辑/合并 CSV 的缺列失误必须在 CI 中可见
+        ADD_FAILURE() << "malformed csv row (fields=" << values.size() << ", header=" << keyCount << "), case dropped";
+        return false;
+    }
+    if (values.size() > keyCount) {
+        // issue #693: 行尾多敲分隔符（字段数多于表头）与缺列同属编辑失误，多余字段
+        // 不得被静默丢弃；报告行号与首个多余字段位置，行本身仍按表头前缀解析
+        ADD_FAILURE() << "malformed csv row at line " << lineNo << " (fields=" << values.size()
+                      << ", header=" << keyCount << "), extra fields from index " << keyCount;
+    }
+    return true;
+}
+
+// ── 单行字段 → csv_map 装配；显式留空与漏填不计入 map，由默认值接管 ──
+inline csv_map BuildCsvRow(const std::vector<std::string>& keys, const std::vector<std::string>& values, bool& hasEmpty)
+{
+    csv_map row;
+    size_t emptyCells = 0;
+    for (size_t i = 0; i < keys.size(); i++) {
+        if (values[i].empty()) {
+            // issue #693: 显式留空与漏填在下游同样由默认值接管，解析结果保持不变；
+            // 此处计数并在收尾输出一次性汇总提示，便于作者核对留空是否符合意图
+            emptyCells++;
+            continue;
+        }
+        row[keys[i]] = values[i];
+    }
+    hasEmpty = emptyCells > 0;
+    return row;
+}
+
+// ── GetCasesFromCsv<T>: parse CSV, construct one T(csv_map) per data row ──
+template <typename T>
+inline std::vector<T> GetCasesFromCsv(const std::string& csvPath)
+{
+    std::ifstream ifs(csvPath);
+    if (!ifs.is_open()) {
+        throw std::runtime_error("Cannot open CSV file: " + csvPath);
+    }
+    auto keys = CsvSplitLine(ReadCsvHeaderLine(ifs, csvPath));
 
     std::vector<T> cases;
     std::string line;
@@ -105,32 +147,13 @@ inline std::vector<T> GetCasesFromCsv(const std::string& csvPath)
             continue;
 
         auto values = CsvSplitLine(line);
-        if (values.size() < keys.size()) {
-            // issue #607: 残缺行（字段数少于表头）不得静默跳过——用例无声消失导致覆盖丢失，
-            // 编辑/合并 CSV 的缺列失误必须在 CI 中可见
-            ADD_FAILURE() << "malformed csv row (fields=" << values.size() << ", header=" << keys.size()
-                          << "), case dropped";
+        if (!CheckCsvRowFieldCount(values, keys.size(), lineNo)) {
             continue;
         }
-        if (values.size() > keys.size()) {
-            // issue #693: 行尾多敲分隔符（字段数多于表头）与缺列同属编辑失误，多余字段
-            // 不得被静默丢弃；报告行号与首个多余字段位置，行本身仍按表头前缀解析
-            ADD_FAILURE() << "malformed csv row at line " << lineNo << " (fields=" << values.size()
-                          << ", header=" << keys.size() << "), extra fields from index " << keys.size();
-        }
 
-        csv_map row;
-        size_t emptyCells = 0;
-        for (size_t i = 0; i < keys.size(); i++) {
-            if (values[i].empty()) {
-                // issue #693: 显式留空与漏填在下游同样由默认值接管，解析结果保持不变；
-                // 此处计数并在收尾输出一次性汇总提示，便于作者核对留空是否符合意图
-                emptyCells++;
-                continue;
-            }
-            row[keys[i]] = values[i];
-        }
-        rowsWithEmptyCells += (emptyCells > 0 ? 1U : 0U);
+        bool rowHasEmptyCells = false;
+        csv_map row = BuildCsvRow(keys, values, rowHasEmptyCells);
+        rowsWithEmptyCells += (rowHasEmptyCells ? 1U : 0U);
         try {
             cases.emplace_back(row);
         } catch (const std::exception& e) {
@@ -188,64 +211,6 @@ inline float ParseFloatColumn(const csv_map& row, const char* key, const std::st
     }
 }
 
-// ── Safe numeric parsers（issue #660：解析失败输出可见告警后回退默认值，
-//    不再静默吞掉——CSV 拼写错误/脏数据至少留下可检索的信号）──
-inline void ReportParseFallback(const char* parser, const std::string& s, double def)
-{
-    std::cout << "[csv_loader] " << parser << " failed for '" << s << "', using default " << def << std::endl;
-}
-
-inline int parseInt(const std::string& s, int def = 0)
-{
-    try {
-        return std::stoi(s);
-    } catch (...) {
-        ReportParseFallback("parseInt", s, def);
-        return def;
-    }
-}
-inline int64_t parseInt64(const std::string& s, int64_t def = 0)
-{
-    try {
-        return std::stoll(s);
-    } catch (...) {
-        ReportParseFallback("parseInt64", s, def);
-        return def;
-    }
-}
-inline float parseFloat(const std::string& s, float def = 0.0f)
-{
-    try {
-        return std::stof(s);
-    } catch (...) {
-        ReportParseFallback("parseFloat", s, def);
-        return def;
-    }
-}
-inline double parseDouble(const std::string& s, double def = 0.0)
-{
-    try {
-        return std::stod(s);
-    } catch (...) {
-        ReportParseFallback("parseDouble", s, def);
-        return def;
-    }
-}
-inline uint32_t parseUint(const std::string& s, uint32_t def = 0)
-{
-    try {
-        unsigned long val = std::stoul(s);
-        if (val > UINT32_MAX) {
-            ReportParseFallback("parseUint", s, def);
-            return def;
-        }
-        return static_cast<uint32_t>(val);
-    } catch (...) {
-        ReportParseFallback("parseUint", s, def);
-        return def;
-    }
-}
-
 // ── Generic enum parser: map lookup → validated numeric fallback → default ──
 template <typename EnumT>
 inline EnumT parseEnum(const std::string& s, const std::unordered_map<std::string, EnumT>& table, EnumT defaultVal)
@@ -260,18 +225,25 @@ inline EnumT parseEnum(const std::string& s, const std::unordered_map<std::strin
         // used by many existing CSV suites (e.g. trans=999 expecting
         // INVALID_ENUM), so the value is passed through as before (!723 review).
         // The notice only makes the fallback visible (issue #644).
-        const int v = std::stoi(s);
-        bool legal = false;
+        // Issue #1748: the number must be fully consumed. Plain std::stoi stops
+        // at the first invalid trailing character, silently turning "0oops"
+        // into 0 (a legal value) and truncating "0xFF" to 0; hex keeps its
+        // 0x prefix semantics and decimal stays base-10 ("010" parses as 10).
+        const size_t first = s.find_first_not_of(" \t\r\n+-");
+        const bool hex =
+            first != std::string::npos && (s.compare(first, 2, "0x") == 0 || s.compare(first, 2, "0X") == 0);
+        size_t parsed = 0;
+        const int v = std::stoi(s, &parsed, hex ? 16 : 10);
+        if (s.find_first_not_of(" \t\r\n", parsed) != std::string::npos) {
+            throw std::invalid_argument("trailing characters in enum column");
+        }
         for (const auto& kv : table) {
             if (static_cast<int>(kv.second) == v) {
-                legal = true;
-                break;
+                return kv.second;
             }
         }
-        if (!legal) {
-            std::cout << "[csv_loader] numeric enum fallback '" << s << "' is not in the legal value set of "
-                      << "this enum (negative-injection row?)\n";
-        }
+        std::cout << "[csv_loader] numeric enum fallback '" << s << "' is not in the legal value set of "
+                  << "this enum (negative-injection row?)\n";
         return static_cast<EnumT>(v);
     } catch (...) {
         // issue #660: 非数值且未命中符号表的字符串（拼写错误）输出可见告警

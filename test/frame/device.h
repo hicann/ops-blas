@@ -23,14 +23,16 @@ class DeviceBuffer {
     size_t size_ = 0;
 
 public:
-    explicit DeviceBuffer(size_t bytes) : size_(bytes) {
+    explicit DeviceBuffer(size_t bytes) : size_(bytes)
+    {
         aclError ret = aclrtMalloc(&devPtr_, bytes, ACL_MEM_MALLOC_HUGE_FIRST);
         if (ret != ACL_SUCCESS) {
             throw std::runtime_error("aclrtMalloc failed: " + std::to_string(ret));
         }
     }
 
-    ~DeviceBuffer() {
+    ~DeviceBuffer()
+    {
         if (devPtr_) {
             aclrtFree(devPtr_);
         }
@@ -38,14 +40,17 @@ public:
 
     DeviceBuffer(const DeviceBuffer&) = delete;
     DeviceBuffer& operator=(const DeviceBuffer&) = delete;
-    DeviceBuffer(DeviceBuffer&& other) noexcept : devPtr_(other.devPtr_), size_(other.size_) {
+    DeviceBuffer(DeviceBuffer&& other) noexcept : devPtr_(other.devPtr_), size_(other.size_)
+    {
         other.devPtr_ = nullptr;
         other.size_ = 0;
     }
 
-    DeviceBuffer& operator=(DeviceBuffer&& other) noexcept {
+    DeviceBuffer& operator=(DeviceBuffer&& other) noexcept
+    {
         if (this != &other) {
-            if (devPtr_) aclrtFree(devPtr_);
+            if (devPtr_)
+                aclrtFree(devPtr_);
             devPtr_ = other.devPtr_;
             size_ = other.size_;
             other.devPtr_ = nullptr;
@@ -54,15 +59,22 @@ public:
         return *this;
     }
 
-    void copyFromHost(const void* hostData, size_t bytes) {
+    void copyFromHost(const void* hostData, size_t bytes)
+    {
         aclError ret = aclrtMemcpy(devPtr_, size_, hostData, bytes, ACL_MEMCPY_HOST_TO_DEVICE);
         if (ret != ACL_SUCCESS) {
             throw std::runtime_error("aclrtMemcpy H2D failed: " + std::to_string(ret));
         }
     }
 
-    void copyToHost(void* hostData, size_t bytes) {
-        aclError ret = aclrtMemcpy(hostData, bytes, devPtr_, size_, ACL_MEMCPY_DEVICE_TO_HOST);
+    void copyToHost(void* hostData, size_t bytes)
+    {
+        // issue #1818: request the caller-provided byte count, not size_. With
+        // count=size_, bytes<size_ fails count>destMax and bytes>size_ under-copies.
+        if (bytes > size_) {
+            throw std::out_of_range("copyToHost exceeds DeviceBuffer size");
+        }
+        aclError ret = aclrtMemcpy(hostData, bytes, devPtr_, bytes, ACL_MEMCPY_DEVICE_TO_HOST);
         if (ret != ACL_SUCCESS) {
             throw std::runtime_error("aclrtMemcpy D2H failed: " + std::to_string(ret));
         }
@@ -74,8 +86,8 @@ public:
     size_t size() const { return size_; }
 };
 
-inline std::vector<std::unique_ptr<DeviceBuffer>> allocAndCopyToDevice(
-    const std::vector<std::vector<float>>& hostData) {
+inline std::vector<std::unique_ptr<DeviceBuffer>> allocAndCopyToDevice(const std::vector<std::vector<float>>& hostData)
+{
     std::vector<std::unique_ptr<DeviceBuffer>> devBufs;
     devBufs.reserve(hostData.size());
     for (const auto& hData : hostData) {
@@ -90,7 +102,8 @@ inline std::vector<std::unique_ptr<DeviceBuffer>> allocAndCopyToDevice(
 }
 
 // BLAS negative stride: first logical element is at the end of the allocated buffer.
-inline float* adjustStridedBase(float* base, int64_t count, int64_t stride) {
+inline float* adjustStridedBase(float* base, int64_t count, int64_t stride)
+{
     if (stride < 0 && count > 0) {
         const int64_t absStride = -stride;
         return base + (count - 1) * absStride;
@@ -98,7 +111,7 @@ inline float* adjustStridedBase(float* base, int64_t count, int64_t stride) {
     return base;
 }
 
-inline const float* adjustStridedBase(const float* base, int64_t count, int64_t stride) {
+inline const float* adjustStridedBase(const float* base, int64_t count, int64_t stride)
+{
     return adjustStridedBase(const_cast<float*>(base), count, stride);
 }
-

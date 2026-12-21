@@ -48,7 +48,9 @@ inline uint8_t floatToFp8E4m3(float val)
     if (std::isnan(val))
         return 0x7F;
     if (std::isinf(val))
-        return (val < 0) ? 0xF8 : 0x7F;
+        // issue #1817: E4M3FN has no Inf encoding; only 0x7F/0xFF are NaN.
+        // -Inf must encode as 0xFF (-NaN), not 0xF8 (which decodes to -256.0f).
+        return (val < 0) ? 0xFF : 0x7F;
     if (val == 0.0f)
         return 0;
 
@@ -116,7 +118,9 @@ inline uint8_t floatToFp8E5m2(float val)
     if (std::isnan(val))
         return 0x7F;
     if (std::isinf(val))
-        return (val < 0) ? 0xFC : 0x7F;
+        // issue #1817: E5M2 Inf is exp=31/mant=0; 0x7F is a NaN payload.
+        // +Inf must encode as 0x7C so it round-trips to +Infinity.
+        return (val < 0) ? 0xFC : 0x7C;
     if (val == 0.0f)
         return 0;
 

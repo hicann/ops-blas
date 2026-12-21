@@ -116,14 +116,19 @@ if [ $# -gt 0 ]; then
         FILE_COUNT=$((FILE_COUNT + 1))
     done
 else
-    _STAGED=$(git diff --cached --name-only --diff-filter=ACM 2>/dev/null || true)
+    # issue #1829: read Git output one path per line (core.quotePath=false keeps
+    # non-ASCII names raw) so filenames containing spaces survive intact; the
+    # previous word-splitting for-loop split such paths into fragments that the
+    # existence check silently skipped. FILE_COUNT tracks the files actually
+    # enqueued for the scan, matching the explicit-argument branch above.
+    _STAGED=$(git -c core.quotePath=false diff --cached --name-only --diff-filter=ACM 2>/dev/null || true)
     if [ -z "$_STAGED" ]; then
         echo "[OAT] No staged files to check. Skipping."
         exit 0
     fi
-    FILE_COUNT=$(echo "$_STAGED" | wc -l | tr -d ' ')
+    FILE_COUNT=0
     FILE_LIST=""
-    for _f in $_STAGED; do
+    while IFS= read -r _f; do
         case "$_f" in
             /*) _abs="$_f" ;;
             *)  _abs="$REPO_ROOT/$_f" ;;
@@ -134,7 +139,10 @@ else
         else
             FILE_LIST="$FILE_LIST,$_abs"
         fi
-    done
+        FILE_COUNT=$((FILE_COUNT + 1))
+    done <<EOF
+$_STAGED
+EOF
 fi
 
 if [ -z "$FILE_LIST" ]; then

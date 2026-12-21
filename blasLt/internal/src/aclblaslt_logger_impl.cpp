@@ -141,6 +141,13 @@ aclblasStatus_t LoggerManager::OpenFile(const char* logFile)
     if (logFile == nullptr) {
         return ACLBLAS_STATUS_INVALID_VALUE;
     }
+    // issue #1816: honor ForceDisable before touching the filesystem so a
+    // disabled logger neither creates the file nor reports a bogus internal
+    // error for unwritable paths. ForceDisable already closed and cleared the
+    // user/owned files, so no extra cleanup is needed on this path.
+    if (forceDisabled_.load(std::memory_order_relaxed)) {
+        return ACLBLAS_STATUS_SUCCESS;
+    }
     FILE* f = std::fopen(logFile, "a");
     if (f == nullptr) {
         return ACLBLAS_STATUS_INTERNAL_ERROR;
@@ -151,6 +158,10 @@ aclblasStatus_t LoggerManager::OpenFile(const char* logFile)
         return ACLBLAS_STATUS_SUCCESS;
     }
     CloseOwnedFile();
+    // issue #1816: switching to an owned file must retire a user file set via
+    // SetFile; GetOutputFile() prefers userFile_, so without this reset logs
+    // keep going to the stale caller-owned FILE* (use-after-free once closed).
+    userFile_ = nullptr;
     ownedFile_ = f;
     return ACLBLAS_STATUS_SUCCESS;
 }
@@ -180,7 +191,6 @@ void LoggerManager::Log(int category, const char* functionName, const char* fmt,
     va_end(args);
 
     aclblasLtLoggerCallback_t cb = nullptr;
-    FILE* out = nullptr;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!ShouldLog(category)) {
@@ -188,17 +198,18 @@ void LoggerManager::Log(int category, const char* functionName, const char* fmt,
         }
         cb = callback_;
         if (cb == nullptr) {
-            out = GetOutputFile();
+            // Keep the mutex held while writing: OpenFile/SetFile/ForceDisable
+            // run under the same mutex and may fclose the selected FILE*, so
+            // writing after unlocking would race the close (use-after-free).
+            FILE* out = GetOutputFile();
+            std::fprintf(out, "[aclblasLt][%d] %s: %s\n", category, functionName, buffer);
+            std::fflush(out);
         }
     }
 
     if (cb != nullptr) {
         cb(category, functionName, buffer);
-        return;
     }
-
-    std::fprintf(out, "[aclblasLt][%d] %s: %s\n", category, functionName, buffer);
-    std::fflush(out);
 }
 
 FILE* LoggerManager::GetOutputFile() const

@@ -77,11 +77,16 @@ function(ops_blas_detect_asc_devkit_version)
 
   if(EXISTS "${_header}")
     file(READ "${_header}" _version_content)
-    if(_version_content MATCHES "#define ASC_DEVKIT_MAJOR ([0-9]+)")
-      set(ASC_DEVKIT_MAJOR "${CMAKE_MATCH_1}")
+    # issue #1827: version macros may use any preprocessor-legal whitespace
+    # (tabs, runs of spaces, "#  define"). Anchor each match to a directive
+    # line so commented-out "#define"s (e.g. "// #define ...") never match,
+    # and require a delimiter after the digits so prefixed macro names or
+    # longer identifiers do not extend the captured number.
+    if(_version_content MATCHES "(^|\n)[ \t]*#[ \t]*define[ \t]+ASC_DEVKIT_MAJOR[ \t]+([0-9]+)($|[ \t\r\n/])")
+      set(ASC_DEVKIT_MAJOR "${CMAKE_MATCH_2}")
     endif()
-    if(_version_content MATCHES "#define ASC_DEVKIT_MINOR ([0-9]+)")
-      set(ASC_DEVKIT_MINOR "${CMAKE_MATCH_1}")
+    if(_version_content MATCHES "(^|\n)[ \t]*#[ \t]*define[ \t]+ASC_DEVKIT_MINOR[ \t]+([0-9]+)($|[ \t\r\n/])")
+      set(ASC_DEVKIT_MINOR "${CMAKE_MATCH_2}")
     endif()
     # MXFP8/MXFP4 need the full AscendC::Reg SIMD API (CastTrait/Cast/DataCopy/...).
     # ENABLE_BLASLT_MXFP8 is a tri-state cache variable: empty = auto-detect (below),

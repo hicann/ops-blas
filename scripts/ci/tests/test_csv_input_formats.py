@@ -32,6 +32,25 @@ class TestCsvInputFormats(unittest.TestCase):
         cls.script = cls.root / "scripts/ci/smoke_sample.py"
         cls.script.parent.mkdir(parents=True)
         shutil.copyfile(ROOT / "scripts/ci/smoke_sample.py", cls.script)
+        cpp = cls.root / "csv_reader.cpp"
+        cpp.write_text(cls._reader_source(), encoding="utf-8")
+        cls.build_native_reader(cpp)
+
+    @classmethod
+    def build_native_reader(cls, cpp):
+        cls.reader = cls.root / "csv_reader"
+        compiler = shutil.which("c++")
+        if compiler is None:
+            raise RuntimeError("C++ compiler required for the native CSV Host regression")
+        build = subprocess.run(
+            [compiler, "-std=c++17", str(cpp), "-o", str(cls.reader)],
+            capture_output=True, text=True, check=False,
+        )
+        if build.returncode:
+            raise RuntimeError(build.stderr)
+
+    @classmethod
+    def _reader_source(cls):
         # 编译源码中的真实纯 CSV 模板；不包含 ACL/GTest 依赖，不模拟 NPU。
         header = (ROOT / "test/frame/csv_loader.h").read_text(encoding="utf-8")
         start = header.index("using csv_map =")
@@ -50,12 +69,23 @@ std::ostream& ADD_FAILURE() {
 }
 '''
         source += header[start:end]
+        # issue #1748: also compile the generic enum parser so numeric handling
+        # (full consumption, hex prefix, trailing garbage) is regression-tested.
+        enum_start = header.index("template <typename EnumT>\ninline EnumT parseEnum")
+        enum_end = header.index("// aclblasStatus_t parser")
+        source += header[enum_start:enum_end]
         source += r'''
 struct Row {
     std::string caseName;
     explicit Row(const csv_map& data) : caseName(data.at("case_name")) {}
 };
 int main(int argc, char** argv) {
+    if (argc == 3 && std::string(argv[1]) == "enum") {
+        const std::unordered_map<std::string, int> statuses = {{"SUCCESS", 0}};
+        const int status = parseEnum(argv[2], statuses, 6);
+        std::cout << status << '\n';
+        return 0;
+    }
     try {
         for (const auto& row : GetCasesFromCsv<Row>(argv[1]))
             std::cout << row.caseName << '\n';
@@ -65,18 +95,92 @@ int main(int argc, char** argv) {
     }
 }
 '''
-        cpp = cls.root / "csv_reader.cpp"
-        cpp.write_text(source, encoding="utf-8")
-        cls.reader = cls.root / "csv_reader"
-        compiler = shutil.which("c++")
-        if compiler is None:
-            raise RuntimeError("C++ compiler required for the native CSV Host regression")
-        build = subprocess.run(
-            [compiler, "-std=c++17", str(cpp), "-o", str(cls.reader)],
-            capture_output=True, text=True, check=False,
+        return source
+
+    def run_sampler(self):
+        return subprocess.run([sys.executable, str(self.script), "arch35", "sample"],
+                              capture_output=True, text=True, timeout=10)
+
+    def test_descriptive_suffixes_remain_distinct_smoke_cases(self):
+        names = ["layout_" + chr(ord("a") + i) for i in range(16)]
+        self.write_status_cases(["SUCCESS"], [(name, "SUCCESS") for name in names])
+        result = self.run_sampler()
+        expected = sorted(names + [f"positive_{i:03d}" for i in (0, 5, 10, 15)])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "sample:" + ",".join(expected) + ";")
+
+    def test_missing_and_empty_controls(self):
+        path = self.write_cases("plain")
+        for empty in (True, False):
+            with self.subTest(empty=empty):
+                if empty:
+                    path.write_bytes(b"")
+                else:
+                    path.unlink()
+                result = self.run_sampler()
+                self.assertEqual((result.returncode, result.stdout), (0, ""))
+                native = subprocess.run([str(self.reader), str(path)], capture_output=True, text=True, timeout=10)
+                self.assertEqual(native.returncode, 2)
+                self.assertTrue(native.stderr)
+
+    def test_native_csv_failures_are_nonfatal_but_fail_the_reader(self):
+        cases = (
+            ("broken", "malformed csv row (fields=1, header=2)", ["after"]),
+            ("broken,SUCCESS,extra", "extra fields from index 2", ["broken", "after"]),
+            (",SUCCESS", "failed to construct a test case", ["after"]),
         )
-        if build.returncode:
-            raise RuntimeError(build.stderr)
+        path = self.root / "invalid.csv"
+        for row, diagnostic, expected_names in cases:
+            with self.subTest(row=row):
+                path.write_text("case_name,expect_result\n" + row + "\nafter,SUCCESS\n", encoding="utf-8")
+                result = subprocess.run([str(self.reader), str(path)], capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(diagnostic, result.stderr)
+                names = [line for line in result.stdout.splitlines() if not line.startswith("[csv_loader]")]
+                self.assertEqual(names, expected_names)
+
+    def test_native_csv_formats(self):
+        for format_name in FORMATS:
+            with self.subTest(format=format_name):
+                path = self.write_cases(format_name)
+                result = subprocess.run([str(self.reader), str(path)], capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), NAMES)
+
+    def test_native_enum_requires_a_complete_number(self):
+        # issue #1748: "0oops"/"999x"/"0xFFoops" must fall back to the default
+        # (6) instead of being truncated by std::stoi; "0xFF" stays hex, "010"
+        # stays decimal, "999" keeps the negative-injection passthrough.
+        cases = (("SUCCESS", "0"), (" 0 ", "0"), ("010", "10"), ("999", "999"),
+                 ("0xFF", "255"), ("0oops", "6"), ("999x", "6"), ("0xFFoops", "6"))
+        for value, expected in cases:
+            with self.subTest(value=value):
+                result = subprocess.run(
+                    [str(self.reader), "enum", value], capture_output=True, text=True, timeout=10
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines()[-1], expected)
+
+    def test_smoke_cli_formats(self):
+        for format_name in FORMATS:
+            with self.subTest(format=format_name):
+                self.write_cases(format_name)
+                result = self.run_sampler()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, "sample:" + ",".join(sorted(NAMES)) + ";")
+
+    def test_smoke_cli_success_statuses(self):
+        statuses = ("SUCCESS", "ACLBLAS_STATUS_SUCCESS", "0", " 0 ")
+        error_rows = [(f"{prefix}_{i:03d}", value)
+                      for prefix, value in (("numeric_error", "3"), ("symbolic_error", "ACLBLAS_STATUS_INVALID_VALUE"))
+                      for i in range(16)]
+        expected = sorted([name for name, _ in error_rows] + [f"positive_{i:03d}" for i in (0, 5, 10, 15)])
+        for representations in [(status,) for status in statuses] + [statuses]:
+            with self.subTest(statuses=representations):
+                self.write_status_cases(representations, error_rows)
+                result = self.run_sampler()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, "sample:" + ",".join(expected) + ";")
 
     def write_cases(self, format_name):
         path = self.root / "test/sample/arch35/sample_test.csv"
@@ -96,26 +200,6 @@ int main(int argc, char** argv) {
         path.write_bytes(text.encode("utf-8"))
         return path
 
-    def run_sampler(self):
-        return subprocess.run([sys.executable, str(self.script), "arch35", "sample"],
-                              capture_output=True, text=True, timeout=10)
-
-    def test_smoke_cli_formats(self):
-        for format_name in FORMATS:
-            with self.subTest(format=format_name):
-                self.write_cases(format_name)
-                result = self.run_sampler()
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout, "sample:" + ",".join(sorted(NAMES)) + ";")
-
-    def test_native_csv_formats(self):
-        for format_name in FORMATS:
-            with self.subTest(format=format_name):
-                path = self.write_cases(format_name)
-                result = subprocess.run([str(self.reader), str(path)], capture_output=True, text=True, timeout=10)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout.splitlines(), NAMES)
-
     def write_status_cases(self, representations, error_rows):
         path = self.root / "test/sample/arch35/sample_test.csv"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -125,57 +209,6 @@ int main(int argc, char** argv) {
             writer.writerows((f"positive_{i:03d}", representations[i % len(representations)])
                              for i in range(16))
             writer.writerows(error_rows)
-
-    def test_smoke_cli_success_statuses(self):
-        statuses = ("SUCCESS", "ACLBLAS_STATUS_SUCCESS", "0", " 0 ")
-        error_rows = [(f"{prefix}_{i:03d}", value)
-                      for prefix, value in (("numeric_error", "3"), ("symbolic_error", "ACLBLAS_STATUS_INVALID_VALUE"))
-                      for i in range(16)]
-        expected = sorted([name for name, _ in error_rows] + [f"positive_{i:03d}" for i in (0, 5, 10, 15)])
-        for representations in [(status,) for status in statuses] + [statuses]:
-            with self.subTest(statuses=representations):
-                self.write_status_cases(representations, error_rows)
-                result = self.run_sampler()
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout, "sample:" + ",".join(expected) + ";")
-
-    def test_descriptive_suffixes_remain_distinct_smoke_cases(self):
-        names = ["layout_" + chr(ord("a") + i) for i in range(16)]
-        self.write_status_cases(["SUCCESS"], [(name, "SUCCESS") for name in names])
-        result = self.run_sampler()
-        expected = sorted(names + [f"positive_{i:03d}" for i in (0, 5, 10, 15)])
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "sample:" + ",".join(expected) + ";")
-
-    def test_native_csv_failures_are_nonfatal_but_fail_the_reader(self):
-        cases = (
-            ("broken", "malformed csv row (fields=1, header=2)", ["after"]),
-            ("broken,SUCCESS,extra", "extra fields from index 2", ["broken", "after"]),
-            (",SUCCESS", "failed to construct a test case", ["after"]),
-        )
-        path = self.root / "invalid.csv"
-        for row, diagnostic, expected_names in cases:
-            with self.subTest(row=row):
-                path.write_text("case_name,expect_result\n" + row + "\nafter,SUCCESS\n", encoding="utf-8")
-                result = subprocess.run([str(self.reader), str(path)], capture_output=True, text=True, timeout=10)
-                self.assertEqual(result.returncode, 1, result.stderr)
-                self.assertIn(diagnostic, result.stderr)
-                names = [line for line in result.stdout.splitlines() if not line.startswith("[csv_loader]")]
-                self.assertEqual(names, expected_names)
-
-    def test_missing_and_empty_controls(self):
-        path = self.write_cases("plain")
-        for empty in (True, False):
-            with self.subTest(empty=empty):
-                if empty:
-                    path.write_bytes(b"")
-                else:
-                    path.unlink()
-                result = self.run_sampler()
-                self.assertEqual((result.returncode, result.stdout), (0, ""))
-                native = subprocess.run([str(self.reader), str(path)], capture_output=True, text=True, timeout=10)
-                self.assertEqual(native.returncode, 2)
-                self.assertTrue(native.stderr)
 
 
 if __name__ == "__main__":
