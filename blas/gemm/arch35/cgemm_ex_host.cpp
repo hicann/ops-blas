@@ -208,7 +208,13 @@ static aclblasStatus_t ScaleHalfC(
     if (st != ACLBLAS_STATUS_SUCCESS) {
         return st;
     }
-    gemm_scale_do(blocks, h->stream, reinterpret_cast<uint8_t*>(c32), m, n, ldc, beta->real, beta->imag, 1);
+    const aclError scaleErr =
+        gemm_scale_do(blocks, h->stream, reinterpret_cast<uint8_t*>(c32), m, n, ldc, beta->real, beta->imag, 1);
+    if (scaleErr != ACL_SUCCESS) {
+        OP_LOGE("aclblasCgemmEx", "gemm_scale_do launch failed: %d", static_cast<int>(scaleErr));
+        aclrtFree(c32);
+        return ACLBLAS_STATUS_EXECUTION_FAILED;
+    }
     if (aclrtSynchronizeStream(h->stream) != ACL_SUCCESS) {
         OP_LOGE("aclblasCgemmEx", "aclrtSynchronizeStream failed in ScaleHalfC");
         aclrtFree(c32);
@@ -233,11 +239,21 @@ static aclblasStatus_t HandleScaleOnly(
     }
     uint32_t blocks = std::min(aiv, static_cast<uint32_t>(n));
     if (typeC == ACLBLAS_C_32) {
-        gemm_scale_do(blocks, h->stream, reinterpret_cast<uint8_t*>(C), m, n, ldc, beta->real, beta->imag, 1);
+        const aclError scaleErr =
+            gemm_scale_do(blocks, h->stream, reinterpret_cast<uint8_t*>(C), m, n, ldc, beta->real, beta->imag, 1);
+        if (scaleErr != ACL_SUCCESS) {
+            OP_LOGE("aclblasCgemmEx", "gemm_scale_do launch failed: %d", static_cast<int>(scaleErr));
+            return ACLBLAS_STATUS_EXECUTION_FAILED;
+        }
         return ACLBLAS_STATUS_SUCCESS;
     }
     if (typeC == ACLBLAS_R_32) {
-        gemm_scale_do(blocks, h->stream, reinterpret_cast<uint8_t*>(C), m, n, ldc, beta->real, 0.0f, 0);
+        const aclError scaleErr =
+            gemm_scale_do(blocks, h->stream, reinterpret_cast<uint8_t*>(C), m, n, ldc, beta->real, 0.0f, 0);
+        if (scaleErr != ACL_SUCCESS) {
+            OP_LOGE("aclblasCgemmEx", "gemm_scale_do launch failed: %d", static_cast<int>(scaleErr));
+            return ACLBLAS_STATUS_EXECUTION_FAILED;
+        }
         return ACLBLAS_STATUS_SUCCESS;
     }
     if (!IsHalfType(typeC)) {
@@ -647,9 +663,13 @@ static aclblasStatus_t ApplyR32RealScale(
     ab.alphaReal = alpha->real;
     ab.betaReal = beta->real;
     ab.hasBeta = (beta->real != 0.0f) ? 1 : 0;
-    gemm_alpha_beta_do(
+    const aclError abErr = gemm_alpha_beta_do(
         comb, h->stream, reinterpret_cast<uint8_t*>(wsC), reinterpret_cast<uint8_t*>(C), reinterpret_cast<uint8_t*>(C),
         ab);
+    if (abErr != ACL_SUCCESS) {
+        OP_LOGE("aclblasCgemmEx", "gemm_alpha_beta_do launch failed: %d", static_cast<int>(abErr));
+        return ACLBLAS_STATUS_EXECUTION_FAILED;
+    }
     return ACLBLAS_STATUS_SUCCESS;
 }
 

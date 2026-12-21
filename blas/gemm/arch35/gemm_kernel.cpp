@@ -847,22 +847,31 @@ extern "C" __global__ __aicore__ void gemm_cgemm_combine_kernel(
 // Kernel launchers
 // ============================================================================
 
-void gemm_kernel_do(uint32_t numBlocks, void* stream, GM_ADDR a, GM_ADDR b, GM_ADDR c, const GemmTilingData& tilingData)
+aclError gemm_kernel_do(
+    uint32_t numBlocks, void* stream, GM_ADDR a, GM_ADDR b, GM_ADDR c, const GemmTilingData& tilingData)
 {
+    // Drain any stale thread-level error so the post-launch check only reports
+    // this pipeline's own launch failures (issue #1181 precedent).
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     gemm_kernel_fp32<<<numBlocks, nullptr, stream>>>(a, b, c, tilingData);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }
 
-void gemm_alpha_beta_do(
+aclError gemm_alpha_beta_do(
     uint32_t numBlocks, void* stream, GM_ADDR tempAB, GM_ADDR cOrig, GM_ADDR cOut, const GemmTilingData& tilingData)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     ab_kernel::gemm_alpha_beta_kernel_fp32<<<numBlocks, nullptr, stream>>>(tempAB, cOrig, cOut, tilingData);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }
 
-void gemm_scale_do(
+aclError gemm_scale_do(
     uint32_t numBlocks, void* stream, GM_ADDR cInOut, int32_t m, int32_t n, int32_t ldc, float betaReal, float betaImag,
     int32_t isComplex)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     gemm_scale_kernel_fp32<<<numBlocks, nullptr, stream>>>(cInOut, m, n, ldc, betaReal, betaImag, isComplex);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }
 
 void gemm_cgemm_combine_do(

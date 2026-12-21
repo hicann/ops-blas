@@ -1124,7 +1124,18 @@ static void Cher2kLaunchFused4(
 //             t3 from Bi,Ar gives Ar^T * Bi; t4 from Br,Ai gives Ai^T * Br
 // t1/t2 operands match on both the N and C paths; only t3/t4 swap with trans (the same difference
 // table as the c3/c4 output-port swap of the fused path).
-static void Cher2kLaunchUnfused4(
+// issue #1914: gemm_kernel_do returns its launch status; thread it through
+// the same EXECUTION_FAILED mapping as the other consumers.
+static aclblasStatus_t Cher2kCheckGemmLaunch(const char* what, aclError ret)
+{
+    if (ret != ACL_SUCCESS) {
+        OP_LOGE("aclblasCher2k", "%s launch failed: %d", what, static_cast<int>(ret));
+        return ACLBLAS_STATUS_EXECUTION_FAILED;
+    }
+    return ACLBLAS_STATUS_SUCCESS;
+}
+
+static aclblasStatus_t Cher2kLaunchUnfused4(
     uint32_t numBlocks, aclrtStream stream, uint8_t* dAr, uint8_t* dAi, uint8_t* dBr, uint8_t* dBi, uint8_t* dT1,
     uint8_t* dT2, uint8_t* dT3, uint8_t* dT4, const GemmTilingData& cubeTiling, aclblasOperation_t trans)
 {
@@ -1132,15 +1143,35 @@ static void Cher2kLaunchUnfused4(
 
     // t1/t2 operand order is identical on both paths (§3.2 table);
     // only the t3/t4 operands differ between N and C.
-    gemm_kernel_do(numBlocks, stream, dBr, dAr, dT1, cubeTiling); // t1: Ar * Br^T | Ar^T * Br
-    gemm_kernel_do(numBlocks, stream, dBi, dAi, dT2, cubeTiling); // t2: Ai * Bi^T | Ai^T * Bi
-    if (trans == ACLBLAS_OP_N) {
-        gemm_kernel_do(numBlocks, stream, dBr, dAi, dT3, cubeTiling); // t3: Ai * Br^T
-        gemm_kernel_do(numBlocks, stream, dBi, dAr, dT4, cubeTiling); // t4: Ar * Bi^T
-    } else {
-        gemm_kernel_do(numBlocks, stream, dBi, dAr, dT3, cubeTiling); // t3: Ar^T * Bi
-        gemm_kernel_do(numBlocks, stream, dBr, dAi, dT4, cubeTiling); // t4: Ai^T * Br
+    aclblasStatus_t st =
+        Cher2kCheckGemmLaunch("gemm_kernel_do(t1)", gemm_kernel_do(numBlocks, stream, dBr, dAr, dT1, cubeTiling));
+    if (st != ACLBLAS_STATUS_SUCCESS) {
+        return st;
     }
+    st = Cher2kCheckGemmLaunch("gemm_kernel_do(t2)", gemm_kernel_do(numBlocks, stream, dBi, dAi, dT2, cubeTiling));
+    if (st != ACLBLAS_STATUS_SUCCESS) {
+        return st;
+    }
+    if (trans == ACLBLAS_OP_N) {
+        st = Cher2kCheckGemmLaunch("gemm_kernel_do(t3)", gemm_kernel_do(numBlocks, stream, dBr, dAi, dT3, cubeTiling));
+        if (st != ACLBLAS_STATUS_SUCCESS) {
+            return st;
+        }
+        st = Cher2kCheckGemmLaunch("gemm_kernel_do(t4)", gemm_kernel_do(numBlocks, stream, dBi, dAr, dT4, cubeTiling));
+        if (st != ACLBLAS_STATUS_SUCCESS) {
+            return st;
+        }
+    } else {
+        st = Cher2kCheckGemmLaunch("gemm_kernel_do(t3)", gemm_kernel_do(numBlocks, stream, dBi, dAr, dT3, cubeTiling));
+        if (st != ACLBLAS_STATUS_SUCCESS) {
+            return st;
+        }
+        st = Cher2kCheckGemmLaunch("gemm_kernel_do(t4)", gemm_kernel_do(numBlocks, stream, dBr, dAi, dT4, cubeTiling));
+        if (st != ACLBLAS_STATUS_SUCCESS) {
+            return st;
+        }
+    }
+    return ACLBLAS_STATUS_SUCCESS;
 }
 
 static aclblasStatus_t RunCher2kGemmPhase(
@@ -1204,7 +1235,11 @@ static aclblasStatus_t RunCher2kGemmPhase(
             numBlocks, stream, dAr, dAi, dBr, dBi, dT1, dT2, dT3, dT4, cubeTiling, trans, foldMode, combineParams);
         return ACLBLAS_STATUS_SUCCESS;
     }
-    Cher2kLaunchUnfused4(numBlocks, stream, dAr, dAi, dBr, dBi, dT1, dT2, dT3, dT4, cubeTiling, trans);
+    const aclblasStatus_t st =
+        Cher2kLaunchUnfused4(numBlocks, stream, dAr, dAi, dBr, dBi, dT1, dT2, dT3, dT4, cubeTiling, trans);
+    if (st != ACLBLAS_STATUS_SUCCESS) {
+        return st;
+    }
 
     return ACLBLAS_STATUS_SUCCESS;
 }

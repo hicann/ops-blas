@@ -147,7 +147,12 @@ static aclblasStatus_t HandleSgemmAlphaZero(aclblasHandle_t handle, int m, int n
         return ACLBLAS_STATUS_INTERNAL_ERROR;
     }
     uint32_t vecBlocks = std::min(aivCoreNum, static_cast<uint32_t>(n));
-    gemm_scale_do(vecBlocks, h->stream, reinterpret_cast<uint8_t*>(C), m, n, ldc, betaVal, 0.0f, 0);
+    const aclError scaleErr =
+        gemm_scale_do(vecBlocks, h->stream, reinterpret_cast<uint8_t*>(C), m, n, ldc, betaVal, 0.0f, 0);
+    if (scaleErr != ACL_SUCCESS) {
+        OP_LOGE("aclblasSgemm", "gemm_scale_do launch failed: %d", static_cast<int>(scaleErr));
+        return ACLBLAS_STATUS_EXECUTION_FAILED;
+    }
     return ACLBLAS_STATUS_SUCCESS;
 }
 
@@ -185,8 +190,12 @@ static aclblasStatus_t LaunchAlphaBetaKernel(
     GemmTilingData tiling = abTiling;
     tiling.usedCoreNum = static_cast<int32_t>(vecBlocks);
     OP_LOGI("aclblasSgemm", "launching alpha_beta kernel: aivBlocks=%u", vecBlocks);
-    gemm_alpha_beta_do(
+    const aclError abErr = gemm_alpha_beta_do(
         vecBlocks, stream, tempABDevice, reinterpret_cast<uint8_t*>(C), reinterpret_cast<uint8_t*>(C), tiling);
+    if (abErr != ACL_SUCCESS) {
+        OP_LOGE("aclblasSgemm", "gemm_alpha_beta_do launch failed: %d", static_cast<int>(abErr));
+        return ACLBLAS_STATUS_EXECUTION_FAILED;
+    }
     return ACLBLAS_STATUS_SUCCESS;
 }
 
@@ -229,7 +238,11 @@ static aclblasStatus_t LaunchSgemmKernel(
     uint8_t* cDevicePtr = needPostProcess ? tempABDevice : reinterpret_cast<uint8_t*>(C);
 
     OP_LOGI("aclblasSgemm", "launching cube kernel: blocks=%u", numBlocks);
-    gemm_kernel_do(numBlocks, stream, aDevicePtr, bDevicePtr, cDevicePtr, tiling);
+    const aclError launchErr = gemm_kernel_do(numBlocks, stream, aDevicePtr, bDevicePtr, cDevicePtr, tiling);
+    if (launchErr != ACL_SUCCESS) {
+        OP_LOGE("aclblasSgemm", "gemm_kernel_do launch failed: %d", static_cast<int>(launchErr));
+        return ACLBLAS_STATUS_EXECUTION_FAILED;
+    }
 
     if (needPostProcess) {
         return LaunchAlphaBetaKernel(stream, tempABDevice, C, n, abTiling);

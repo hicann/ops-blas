@@ -140,6 +140,16 @@ if(DEFINED TEST_NAMES AND NOT "${TEST_NAMES}" STREQUAL "")
            _src_file MATCHES "/gemm_strided_batched/arch35/cgemm_strided_batched_(host|kernel|local)[.]cpp$")
             set(_keep_src TRUE)
         endif()
+        # --ops=gemm keeps the whole /gemm/ tree including cgemm3m_strided_batched_host.cpp,
+        # whose repair branch calls aclblasCgemmStridedBatched and whose unit-batch path
+        # calls LaunchCgemm3mUnitBatches; both are defined in
+        # gemm_strided_batched/arch35/cgemm_strided_batched_host.cpp. Keep that
+        # dependency set as well, or libops_blas.so misses the symbols and
+        # gemm_test / blas_all_test fail to link.
+        if("gemm" IN_LIST TEST_NAMES AND
+           _src_file MATCHES "/gemm_strided_batched/arch35/cgemm_strided_batched_(host|kernel|local)[.]cpp$")
+            set(_keep_src TRUE)
+        endif()
         if(_KEEP_GEMMV_HOST AND _src_file MATCHES "/gemv/arch22/cgemv_(host|no_trans_kernel|do_trans_kernel)[.]cpp$")
             set(_keep_src TRUE)
         endif()

@@ -11,29 +11,25 @@
 #pragma once
 
 #include <cstdint>
+#include "acl/acl.h"
 #include "gemm_tiling_data.h"
 
 #ifndef GM_ADDR
 #define GM_ADDR __gm__ uint8_t*
 #endif
 
-void gemm_kernel_do(
-    uint32_t numBlocks, void* stream,
-    GM_ADDR a, GM_ADDR b, GM_ADDR c,
-    const GemmTilingData& tilingData);
+// FP32 GEMM kernel launchers. Each launcher returns the thread-level launch
+// status (issue #1914, aligned with the hgemm_host.cpp check pattern).
+aclError gemm_kernel_do(
+    uint32_t numBlocks, void* stream, GM_ADDR a, GM_ADDR b, GM_ADDR c, const GemmTilingData& tilingData);
 
-void gemm_alpha_beta_do(
-    uint32_t numBlocks, void* stream,
-    GM_ADDR tempAB, GM_ADDR cOrig, GM_ADDR cOut,
-    const GemmTilingData& tilingData);
+aclError gemm_alpha_beta_do(
+    uint32_t numBlocks, void* stream, GM_ADDR tempAB, GM_ADDR cOrig, GM_ADDR cOut, const GemmTilingData& tilingData);
 
-void gemm_scale_do(
-    uint32_t numBlocks, void* stream,
-    GM_ADDR cInOut, int32_t m, int32_t n, int32_t ldc,
-    float betaReal, float betaImag, int32_t isComplex);
+aclError gemm_scale_do(
+    uint32_t numBlocks, void* stream, GM_ADDR cInOut, int32_t m, int32_t n, int32_t ldc, float betaReal, float betaImag,
+    int32_t isComplex);
 
 void gemm_cgemm_combine_do(
-    uint32_t numBlocks, void* stream,
-    GM_ADDR t1, GM_ADDR t2, GM_ADDR t3, GM_ADDR t4, int32_t tempLdc,
-    GM_ADDR cInOut, int32_t m, int32_t n, int32_t ldc,
-    float ar, float ai, float br, float bi);
+    uint32_t numBlocks, void* stream, GM_ADDR t1, GM_ADDR t2, GM_ADDR t3, GM_ADDR t4, int32_t tempLdc, GM_ADDR cInOut,
+    int32_t m, int32_t n, int32_t ldc, float ar, float ai, float br, float bi);

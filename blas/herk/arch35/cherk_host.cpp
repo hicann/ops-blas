@@ -280,6 +280,55 @@ static aclblasStatus_t PrepareCherkWorkspace(
 // ==========================================================================
 //  RunCherkGemmPhase — Phase 0+1: AIV deinterleave + 4 GEMM launches
 // ==========================================================================
+// issue #1914: gemm_kernel_do returns its launch status; thread it through
+// the same EXECUTION_FAILED mapping as the other consumers.
+static aclblasStatus_t CherkCheckGemmLaunch(const char* what, aclError ret)
+{
+    if (ret != ACL_SUCCESS) {
+        OP_LOGE(OP_TAG, "%s launch failed: %d", what, static_cast<int>(ret));
+        return ACLBLAS_STATUS_EXECUTION_FAILED;
+    }
+    return ACLBLAS_STATUS_SUCCESS;
+}
+
+// 4-launch Phase-1 block: t1=Ar·Ar^T, t2=Ai·Ai^T; t3/t4 operand order swapped
+// to compensate for fixpipe transpose. gemm_kernel_do(a,b,c) stores (a·b)^T,
+// so passing (Ar,Ai,dT3) stores Ai·Ar^T.
+static aclblasStatus_t CherkLaunchGemm4(
+    uint32_t numBlocks, aclrtStream stream, uint8_t* dAr, uint8_t* dAi, uint8_t* dT1, uint8_t* dT2, uint8_t* dT3,
+    uint8_t* dT4, const GemmTilingData& cubeTiling, aclblasOperation_t trans)
+{
+    aclblasStatus_t st =
+        CherkCheckGemmLaunch("gemm_kernel_do(t1)", gemm_kernel_do(numBlocks, stream, dAr, dAr, dT1, cubeTiling));
+    if (st != ACLBLAS_STATUS_SUCCESS) {
+        return st;
+    }
+    st = CherkCheckGemmLaunch("gemm_kernel_do(t2)", gemm_kernel_do(numBlocks, stream, dAi, dAi, dT2, cubeTiling));
+    if (st != ACLBLAS_STATUS_SUCCESS) {
+        return st;
+    }
+    if (trans == ACLBLAS_OP_N) {
+        st = CherkCheckGemmLaunch("gemm_kernel_do(t3)", gemm_kernel_do(numBlocks, stream, dAr, dAi, dT3, cubeTiling));
+        if (st != ACLBLAS_STATUS_SUCCESS) {
+            return st;
+        }
+        st = CherkCheckGemmLaunch("gemm_kernel_do(t4)", gemm_kernel_do(numBlocks, stream, dAi, dAr, dT4, cubeTiling));
+        if (st != ACLBLAS_STATUS_SUCCESS) {
+            return st;
+        }
+    } else {
+        st = CherkCheckGemmLaunch("gemm_kernel_do(t3)", gemm_kernel_do(numBlocks, stream, dAi, dAr, dT3, cubeTiling));
+        if (st != ACLBLAS_STATUS_SUCCESS) {
+            return st;
+        }
+        st = CherkCheckGemmLaunch("gemm_kernel_do(t4)", gemm_kernel_do(numBlocks, stream, dAr, dAi, dT4, cubeTiling));
+        if (st != ACLBLAS_STATUS_SUCCESS) {
+            return st;
+        }
+    }
+    return ACLBLAS_STATUS_SUCCESS;
+}
+
 static aclblasStatus_t RunCherkGemmPhase(
     _aclblas_handle* h, const aclblasComplex* A, uint32_t lda, uint32_t physColsA, uint32_t logicalRows, size_t arBytes,
     uint32_t n, uint32_t k, aclblasOperation_t trans, uint32_t aicCoreNum, uint32_t aivCoreNum, uint32_t tempLdc,
@@ -315,17 +364,9 @@ static aclblasStatus_t RunCherkGemmPhase(
     uint32_t numBlocks = static_cast<uint32_t>(cubeTiling.usedCoreNum);
     OP_LOGI(OP_TAG, "launching 4 gemm kernels: aicBlocks=%u", numBlocks);
 
-    // 4M GEMM: t1=Ar·Ar^T, t2=Ai·Ai^T (symmetric, transpose-safe)
-    // t3/t4 operand order swapped to compensate for fixpipe transpose
-    // gemm_kernel_do(a,b,c) stores (a·b)^T, so passing (Ar,Ai,dT3) stores Ai·Ar^T
-    gemm_kernel_do(numBlocks, stream, dAr, dAr, dT1, cubeTiling);
-    gemm_kernel_do(numBlocks, stream, dAi, dAi, dT2, cubeTiling);
-    if (trans == ACLBLAS_OP_N) {
-        gemm_kernel_do(numBlocks, stream, dAr, dAi, dT3, cubeTiling); // t3=Ai·Ar^T
-        gemm_kernel_do(numBlocks, stream, dAi, dAr, dT4, cubeTiling); // t4=Ar·Ai^T
-    } else {
-        gemm_kernel_do(numBlocks, stream, dAi, dAr, dT3, cubeTiling); // t3=Ar^T·Ai
-        gemm_kernel_do(numBlocks, stream, dAr, dAi, dT4, cubeTiling); // t4=Ai^T·Ar
+    aclblasStatus_t st = CherkLaunchGemm4(numBlocks, stream, dAr, dAi, dT1, dT2, dT3, dT4, cubeTiling, trans);
+    if (st != ACLBLAS_STATUS_SUCCESS) {
+        return st;
     }
 
     return ACLBLAS_STATUS_SUCCESS;

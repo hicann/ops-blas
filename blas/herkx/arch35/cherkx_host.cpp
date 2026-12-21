@@ -338,8 +338,8 @@ static aclblasStatus_t PrepareCherkxWorkspace(
 //    - Two deinterleave calls (A → Ar, Ai and B → Br, Bi)
 //    - GEMM operands from different sources (A's parts vs B's parts)
 // ==========================================================================
-// issue #1257: gemm_kernel_do 为 gemm/cher2k/cherkx 共享的 void 启动函数，共享
-// helper 的签名不在本 issue 范围内调整，用线程级错误状态透传其发射结果。
+// issue #1257: 状态透传 helper，映射到 EXECUTION_FAILED。
+// issue #1914: gemm_kernel_do 改为返回发射状态，此处直接消费返回值。
 static aclblasStatus_t CherkxCheckLaunch(const char* what, aclError ret)
 {
     if (ret != ACL_SUCCESS) {
@@ -349,12 +349,11 @@ static aclblasStatus_t CherkxCheckLaunch(const char* what, aclError ret)
     return ACLBLAS_STATUS_SUCCESS;
 }
 
-// issue #1257: gemm_kernel_do 单次发射 + 线程级状态检查。
+// issue #1257/#1914: gemm_kernel_do 单次发射 + 发射状态检查。
 static aclblasStatus_t CherkxLaunchGemm(
     uint32_t numBlocks, aclrtStream stream, uint8_t* bPtr, uint8_t* aPtr, uint8_t* outPtr, const GemmTilingData& tiling)
 {
-    gemm_kernel_do(numBlocks, stream, bPtr, aPtr, outPtr, tiling);
-    return CherkxCheckLaunch("gemm_kernel_do", aclrtGetLastError(ACL_RT_THREAD_LEVEL));
+    return CherkxCheckLaunch("gemm_kernel_do", gemm_kernel_do(numBlocks, stream, bPtr, aPtr, outPtr, tiling));
 }
 
 // issue #1257: Phase 2 combine 发射 + 状态检查。
@@ -456,15 +455,21 @@ static aclblasStatus_t RunCherkxGemmPhase(
     // GEMM-3/4 (P_i): a/b exchanged between trans='N' and trans='T'
     if (trans == ACLBLAS_OP_N) {
         // t3=Ai·Br^T, t4=Ar·Bi^T
-        gemm_kernel_do(numBlocks, stream, dBr, dAi, dT3, cubeTiling);
-        gemm_kernel_do(numBlocks, stream, dBi, dAr, dT4, cubeTiling);
-    } else {
-        // trans='T' (mapped from 'C'): t3/t4 a/b swapped
-        // t3=Ar^T·Bi, t4=Ai^T·Br
-        gemm_kernel_do(numBlocks, stream, dBi, dAr, dT3, cubeTiling);
-        gemm_kernel_do(numBlocks, stream, dBr, dAi, dT4, cubeTiling);
+        aclblasStatus_t st =
+            CherkxCheckLaunch("gemm_kernel_do(t3)", gemm_kernel_do(numBlocks, stream, dBr, dAi, dT3, cubeTiling));
+        if (st != ACLBLAS_STATUS_SUCCESS) {
+            return st;
+        }
+        return CherkxCheckLaunch("gemm_kernel_do(t4)", gemm_kernel_do(numBlocks, stream, dBi, dAr, dT4, cubeTiling));
     }
-    return CherkxCheckLaunch("gemm_kernel_do(t3/t4)", aclrtGetLastError(ACL_RT_THREAD_LEVEL));
+    // trans='T' (mapped from 'C'): t3/t4 a/b swapped
+    // t3=Ar^T·Bi, t4=Ai^T·Br
+    aclblasStatus_t st =
+        CherkxCheckLaunch("gemm_kernel_do(t3)", gemm_kernel_do(numBlocks, stream, dBi, dAr, dT3, cubeTiling));
+    if (st != ACLBLAS_STATUS_SUCCESS) {
+        return st;
+    }
+    return CherkxCheckLaunch("gemm_kernel_do(t4)", gemm_kernel_do(numBlocks, stream, dBr, dAi, dT4, cubeTiling));
 }
 
 // ==========================================================================
