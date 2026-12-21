@@ -16,9 +16,11 @@
 #pragma once
 
 #include <cstdint>
+#include "acl/acl.h"
 
 struct MatmulFp32TilingData;
 
-// FP32 x FP32 -> FP32 launch entry.
-void matmul_fp32_do(
+// FP32 x FP32 -> FP32 launch entry. Returns the thread-level launch status
+// (issue #1916, stale thread error pre-cleared before the launch).
+aclError matmul_fp32_do(
     uint8_t* a, uint8_t* b, uint8_t* dRaw, const MatmulFp32TilingData& tiling, uint32_t numBlocks, void* stream);

@@ -25,6 +25,8 @@ void matmul_mxfp4_get_tiling(
     QuantMatmulTilingData& tilingData);
 
 // MXFP4 launch entry: routes to the FP32 or BF16 output kernel based on dtypeD.
-void matmul_mxfp4_do(
+// Returns the thread-level launch status (issue #1916, stale thread error
+// pre-cleared before the routed launches).
+aclError matmul_mxfp4_do(
     uint8_t* dA, uint8_t* dB, uint8_t* dScaleA, uint8_t* dScaleB, uint8_t* dC, const QuantMatmulTilingData& tiling,
     aclDataType dtypeD, bool transA, bool transB, void* stream);

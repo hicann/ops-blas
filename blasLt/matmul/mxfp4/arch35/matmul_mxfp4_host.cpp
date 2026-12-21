@@ -32,15 +32,17 @@ void matmul_mxfp4_get_tiling(
     quant_matmul_mx_tiling::quant_matmul_mxfp4_swat_get_tiling(m, n, k, transA, transB, aicNum, tilingData);
 }
 
-void matmul_mxfp4_do(
+aclError matmul_mxfp4_do(
     uint8_t* dA, uint8_t* dB, uint8_t* dScaleA, uint8_t* dScaleB, uint8_t* dC, const QuantMatmulTilingData& tiling,
     aclDataType dtypeD, bool transA, bool transB, void* stream)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     if (dtypeD == ACL_BF16) {
         matmul_mxfp4_kernel_do_e2m1_e2m1_bf16(dA, dB, dScaleA, dScaleB, dC, tiling, transA, transB, stream);
     } else {
         matmul_mxfp4_kernel_do_e2m1_e2m1_fp32(dA, dB, dScaleA, dScaleB, dC, tiling, transA, transB, stream);
     }
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }
 
 #endif // ASC_DEVKIT_MAJOR >= 9 && ASC_DEVKIT_MINOR > 0

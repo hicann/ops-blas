@@ -36,17 +36,17 @@ __simt_vf__ __aicore__ LAUNCH_BOUND(MAX_THREADS) inline void MatmulInt32Epilogue
 __global__ __aicore__ void MatmulInt32EpilogueKernel(GM_ADDR raw, GM_ADDR c, GM_ADDR d, LtInt32EpilogueTiling tiling)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
+    const dim3 threadCount(tiling.threads, 1, 1);
     asc_vf_call<MatmulInt32EpilogueVf>(
-        dim3{
-            tiling.threads, 1, 1
-        },
-        reinterpret_cast<__gm__ const uint32_t*>(raw),
-        reinterpret_cast<__gm__ const uint32_t*>(c), reinterpret_cast<__gm__ uint32_t*>(d), tiling);
+        threadCount, reinterpret_cast<__gm__ const uint32_t*>(raw), reinterpret_cast<__gm__ const uint32_t*>(c),
+        reinterpret_cast<__gm__ uint32_t*>(d), tiling);
 }
 
-void matmul_int32_epilogue_do(
+aclError matmul_int32_epilogue_do(
     uint8_t* raw, uint8_t* c, uint8_t* d, const LtInt32EpilogueTiling& tiling, void* stream)
 {
     LtInt32EpilogueTiling args = tiling;
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     MatmulInt32EpilogueKernel<<<args.blocks, nullptr, stream>>>(raw, c, d, args);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }

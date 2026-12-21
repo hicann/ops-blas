@@ -280,10 +280,12 @@ __global__ __aicore__ void MatmulFp32Kernel(GM_ADDR aGm, GM_ADDR bGm, GM_ADDR dG
     AscendC::WaitFlag<AscendC::HardEvent::FIX_M>(ZERO_FLAG);
 }
 
-void matmul_fp32_do(
+aclError matmul_fp32_do(
     uint8_t* a, uint8_t* b, uint8_t* dRaw, const MatmulFp32TilingData& tiling, uint32_t numBlocks, void* stream)
 {
     MatmulFp32TilingData tilingCopy = tiling;
     tilingCopy.usedCoreNum = numBlocks;
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     MatmulFp32Kernel<<<tilingCopy.usedCoreNum, nullptr, stream>>>(a, b, dRaw, tilingCopy);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }

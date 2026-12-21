@@ -24,20 +24,20 @@ LT_REGULAR_FLOAT_KERNELS(lt_regular_e4m3_e5m2, fp8_e4m3fn_t, fp8_e5m2_t, half, 3
 LT_REGULAR_FLOAT_KERNELS(lt_regular_e5m2_e4m3, fp8_e5m2_t, fp8_e4m3fn_t, half, 32, 32, 16, 32, QuantMode_t::F322F16)
 #undef LT_REGULAR_FLOAT_KERNELS
 
-GEMM_STRIDED_CUBE_KERNEL(
-    lt_regular_int8, int8_t, int8_t, int32_t, int32_t, 128, 32, 128, 32, QuantMode_t::NoQuant)
+GEMM_STRIDED_CUBE_KERNEL(lt_regular_int8, int8_t, int8_t, int32_t, int32_t, 128, 32, 128, 32, QuantMode_t::NoQuant)
 
-#define LT_LAUNCH_FLOAT_KERNEL(NAME)                                             \
-    if (directOutput) {                                                          \
-        NAME##_direct<<<blocks, nullptr, stream>>>(a, b, output, tiling);         \
-    } else {                                                                     \
-        NAME##_raw<<<blocks, nullptr, stream>>>(a, b, output, tiling);            \
+#define LT_LAUNCH_FLOAT_KERNEL(NAME)                                      \
+    if (directOutput) {                                                   \
+        NAME##_direct<<<blocks, nullptr, stream>>>(a, b, output, tiling); \
+    } else {                                                              \
+        NAME##_raw<<<blocks, nullptr, stream>>>(a, b, output, tiling);    \
     }
 
-void matmul_regular_cube_do(
-    uint8_t* a, uint8_t* b, uint8_t* output, const GemmStridedBatchedExTilingData& tiling,
-    LtRegularMatmulType type, bool directOutput, void* stream)
+aclError matmul_regular_cube_do(
+    uint8_t* a, uint8_t* b, uint8_t* output, const GemmStridedBatchedExTilingData& tiling, LtRegularMatmulType type,
+    bool directOutput, void* stream)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     const uint32_t blocks = static_cast<uint32_t>(tiling.usedCoreNum);
     switch (type) {
         case LtRegularMatmulType::FP16:
@@ -64,5 +64,6 @@ void matmul_regular_cube_do(
         default:
             break;
     }
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }
 #undef LT_LAUNCH_FLOAT_KERNEL

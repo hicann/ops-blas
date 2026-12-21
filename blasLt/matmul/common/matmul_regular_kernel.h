@@ -11,6 +11,7 @@
 #pragma once
 
 #include <cstdint>
+#include "acl/acl.h"
 #include "common/helper/gemm_strided_tiling_arch35.h"
 
 enum class LtRegularMatmulType : uint8_t {
@@ -35,8 +36,9 @@ struct LtInt32EpilogueTiling {
     int32_t beta;
 };
 
-void matmul_regular_cube_do(
-    uint8_t* a, uint8_t* b, uint8_t* output, const GemmStridedBatchedExTilingData& tiling,
-    LtRegularMatmulType type, bool directOutput, void* stream);
-void matmul_int32_epilogue_do(
+// Launch entries returning the thread-level launch status (issue #1916).
+aclError matmul_regular_cube_do(
+    uint8_t* a, uint8_t* b, uint8_t* output, const GemmStridedBatchedExTilingData& tiling, LtRegularMatmulType type,
+    bool directOutput, void* stream);
+aclError matmul_int32_epilogue_do(
     uint8_t* raw, uint8_t* c, uint8_t* d, const LtInt32EpilogueTiling& tiling, void* stream);

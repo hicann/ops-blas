@@ -12,6 +12,7 @@
 #include "epilogue_alpha_beta_host.h"
 #include "epilogue_alpha_beta_tiling_data.h"
 #include "host_utils.h"
+#include "log/log.h"
 
 #include <algorithm>
 #include <limits>
@@ -71,13 +72,25 @@ GemmStridedBatchedExTilingData BuildRegularTiling(
 
 uint8_t* AsBytes(const void* address) { return static_cast<uint8_t*>(const_cast<void*>(address)); }
 
-void LaunchInt32Epilogue(const MatmulProblem& p, uint8_t* raw)
+aclblasStatus_t LaunchInt32Epilogue(const MatmulProblem& p, uint8_t* raw)
 {
     EpilogueAlphaBetaTilingData grid;
     epilogue_alpha_beta_get_tiling(static_cast<uint32_t>(p.m), static_cast<uint32_t>(p.n), p.numBlocks, grid);
-    const LtInt32EpilogueTiling t{
-        grid.m, grid.n, p.ldc, p.ldd, grid.usedCoreNum, grid.numThreads, p.alphaInt, p.betaInt};
-    matmul_int32_epilogue_do(raw, AsBytes(p.C), AsBytes(p.D), t, p.stream);
+    LtInt32EpilogueTiling t{};
+    t.m = grid.m;
+    t.n = grid.n;
+    t.ldc = p.ldc;
+    t.ldd = p.ldd;
+    t.blocks = grid.usedCoreNum;
+    t.threads = grid.numThreads;
+    t.alpha = p.alphaInt;
+    t.beta = p.betaInt;
+    const aclError launchErr = matmul_int32_epilogue_do(raw, AsBytes(p.C), AsBytes(p.D), t, p.stream);
+    if (launchErr != ACL_SUCCESS) {
+        OP_LOGE("aclblasLtMatmul", "matmul_int32_epilogue_do launch failed: %d", static_cast<int>(launchErr));
+        return ACLBLAS_STATUS_EXECUTION_FAILED;
+    }
+    return ACLBLAS_STATUS_SUCCESS;
 }
 
 aclblasStatus_t LaunchRegularKernels(
@@ -85,24 +98,33 @@ aclblasStatus_t LaunchRegularKernels(
 {
     const auto tiling = BuildRegularTiling(p, type, lda, ldb, directOutput);
     uint8_t* output = AsBytes(directOutput ? p.D : p.workspace);
-    matmul_regular_cube_do(AsBytes(p.A), AsBytes(p.B), output, tiling, type, directOutput, p.stream);
+    // issue #1916: surface a failed launch instead of reporting success.
+    const aclError launchErr =
+        matmul_regular_cube_do(AsBytes(p.A), AsBytes(p.B), output, tiling, type, directOutput, p.stream);
+    if (launchErr != ACL_SUCCESS) {
+        OP_LOGE("aclblasLtMatmul", "matmul_regular_cube_do launch failed: %d", static_cast<int>(launchErr));
+        return ACLBLAS_STATUS_EXECUTION_FAILED;
+    }
     if (directOutput) {
         return ACLBLAS_STATUS_SUCCESS;
     }
     if (type == LtRegularMatmulType::INT8) {
-        LaunchInt32Epilogue(p, output);
-    } else {
-        epilogue_alpha_beta_do(output, AsBytes(p.C), AsBytes(p.D), static_cast<uint32_t>(p.m),
-            static_cast<uint32_t>(p.n), p.ldc, p.ldd, static_cast<uint32_t>(p.n), p.alpha, p.beta, p.dtypeC,
-            ACL_FLOAT, p.dtypeD, p.stream, nullptr, nullptr);
+        return LaunchInt32Epilogue(p, output);
+    }
+    const aclError epilogueErr = epilogue_alpha_beta_do(
+        output, AsBytes(p.C), AsBytes(p.D), static_cast<uint32_t>(p.m), static_cast<uint32_t>(p.n), p.ldc, p.ldd,
+        static_cast<uint32_t>(p.n), p.alpha, p.beta, p.dtypeC, ACL_FLOAT, p.dtypeD, p.stream, nullptr, nullptr);
+    if (epilogueErr != ACL_SUCCESS) {
+        OP_LOGE("aclblasLtMatmul", "epilogue_alpha_beta_do launch failed: %d", static_cast<int>(epilogueErr));
+        return ACLBLAS_STATUS_EXECUTION_FAILED;
     }
     return ACLBLAS_STATUS_SUCCESS;
 }
 } // namespace
 
 bool CanTileRegularMatmul(
-    LtRegularMatmulType type, uint64_t m, uint64_t n, uint64_t k, uint64_t lda, uint64_t ldb,
-    uint64_t ldc, uint64_t ldd)
+    LtRegularMatmulType type, uint64_t m, uint64_t n, uint64_t k, uint64_t lda, uint64_t ldb, uint64_t ldc,
+    uint64_t ldd)
 {
     if (k == 0 || std::max({m, n, k, lda, ldb, ldc, ldd}) > std::numeric_limits<int32_t>::max()) {
         return false;
@@ -124,10 +146,9 @@ bool CanTileRegularMatmulLayouts(
     const aclblasLtMatrixLayoutImpl* b, const aclblasLtMatrixLayoutImpl* c, const aclblasLtMatrixLayoutImpl* d)
 {
     const uint64_t k = desc->transA == ACLBLAS_OP_N ? a->cols : a->rows;
-    return CanTileRegularMatmul(type, d->rows, d->cols, k,
-        a->ld != 0 ? static_cast<uint64_t>(a->ld) : a->cols,
-        b->ld != 0 ? static_cast<uint64_t>(b->ld) : b->cols,
-        c->ld != 0 ? static_cast<uint64_t>(c->ld) : d->cols,
+    return CanTileRegularMatmul(
+        type, d->rows, d->cols, k, a->ld != 0 ? static_cast<uint64_t>(a->ld) : a->cols,
+        b->ld != 0 ? static_cast<uint64_t>(b->ld) : b->cols, c->ld != 0 ? static_cast<uint64_t>(c->ld) : d->cols,
         d->ld != 0 ? static_cast<uint64_t>(d->ld) : d->cols);
 }
 

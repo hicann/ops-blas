@@ -73,11 +73,12 @@ void epilogue_alpha_beta_get_tiling(uint32_t m, uint32_t n, uint32_t numBlocks, 
     tilingData.numThreads = static_cast<uint32_t>(std::min<uint64_t>(alignedThreads, SIMT_MAX_THREAD_NUM));
 }
 
-void epilogue_alpha_beta_do(
+aclError epilogue_alpha_beta_do(
     uint8_t* dRaw, uint8_t* c, uint8_t* d, uint32_t m, uint32_t n, uint32_t ldc, uint32_t ldd, uint32_t lddRaw,
     float alpha, float beta, aclDataType dtypeC, aclDataType dtypeDRaw, aclDataType dtypeD, void* stream,
     const float* alphaDevice, const float* betaDevice)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     EpilogueAlphaBetaTilingData tiling{};
     epilogue_alpha_beta_get_tiling(m, n, GetVectorCoreCount(), tiling);
     tiling.ldc = ldc;
@@ -97,12 +98,14 @@ void epilogue_alpha_beta_do(
         tiling.useC = 1U;
     }
     epilogue_alpha_beta_kernel_do(dRaw, c, d, tiling, stream, alphaDevice, betaDevice);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }
 
-void epilogue_fp32_bias_do(
-    const float* dRaw, const float* c, float* d, const float* bias, uint32_t m, uint32_t n, uint32_t ldc,
-    uint32_t ldd, float alpha, float beta, void* stream)
+aclError epilogue_fp32_bias_do(
+    const float* dRaw, const float* c, float* d, const float* bias, uint32_t m, uint32_t n, uint32_t ldc, uint32_t ldd,
+    float alpha, float beta, void* stream)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     EpilogueAlphaBetaTilingData tiling{};
     epilogue_alpha_beta_get_tiling(m, n, GetVectorCoreCount(), tiling);
     tiling.ldc = ldc;
@@ -110,4 +113,5 @@ void epilogue_fp32_bias_do(
     tiling.alpha = alpha;
     tiling.beta = beta;
     epilogue_fp32_bias_kernel_do(dRaw, c, d, bias, tiling, stream);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }

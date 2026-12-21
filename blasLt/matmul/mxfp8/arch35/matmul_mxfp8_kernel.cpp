@@ -83,12 +83,13 @@ __global__ __aicore__ __cube__ void QuantMatmulMxfp8Kernel(
     kernel(params);
 }
 
-void matmul_mxfp8_do(
+aclError matmul_mxfp8_do(
     uint8_t* dA, uint8_t* dB, uint8_t* dScaleA, uint8_t* dScaleB, uint8_t* dC, const QuantMatmulTilingData& tiling,
     bool transA, bool transB, void* stream)
 {
     QuantMatmulTilingData tilingCopy = tiling;
 
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     if (transA && transB) {
         QuantMatmulMxfp8Kernel<true, true>
             <<<tilingCopy.usedCoreNum, nullptr, stream>>>(dA, dB, dScaleA, dScaleB, dC, tilingCopy);
@@ -102,6 +103,7 @@ void matmul_mxfp8_do(
         QuantMatmulMxfp8Kernel<false, false>
             <<<tilingCopy.usedCoreNum, nullptr, stream>>>(dA, dB, dScaleA, dScaleB, dC, tilingCopy);
     }
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }
 
 #endif // ASC_DEVKIT_MAJOR >= 9 && ASC_DEVKIT_MINOR > 0

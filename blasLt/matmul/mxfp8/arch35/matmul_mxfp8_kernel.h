@@ -16,10 +16,12 @@
 #pragma once
 
 #include <cstdint>
+#include "acl/acl.h"
 
 struct QuantMatmulTilingData;
 
-// MXFP8 (BLAZE) launch entry.
-void matmul_mxfp8_do(
+// MXFP8 (BLAZE) launch entry. Returns the thread-level launch status
+// (issue #1916, stale thread error pre-cleared before the launch).
+aclError matmul_mxfp8_do(
     uint8_t* dA, uint8_t* dB, uint8_t* dScaleA, uint8_t* dScaleB, uint8_t* dC, const QuantMatmulTilingData& tiling,
     bool transA, bool transB, void* stream);

@@ -23,6 +23,7 @@ aclblasStatus_t MatmulLaunch(const MatmulProblem& problem) { return LtMatmul22La
 
 #include "aclblaslt_algo_heuristic.h"
 #include "host_utils.h"
+#include "log/log.h"
 
 #include "epilogue_alpha_beta_host.h"
 #include "matmul_fp32_host.h"
@@ -47,76 +48,101 @@ namespace {
 
 inline uint8_t* AsBytes(const void* p) { return static_cast<uint8_t*>(const_cast<void*>(p)); }
 
+// Step 1 (FP32): auto-tiling + MMAD launch with status check (issue #1916).
+aclblasStatus_t LaunchFp32Mmad(
+    const MatmulProblem& problem, void* dRawAddr, bool hasDecodedAlgo, const PackedAlgo& decodedAlgo)
+{
+    MatmulFp32TilingData fp32Tiling;
+    matmul_fp32_get_tiling(
+        problem.m, problem.n, problem.k, problem.transA, problem.transB, problem.lda, problem.ldb, problem.numBlocks,
+        fp32Tiling);
+    if (hasDecodedAlgo) {
+        ApplyAlgoTilingOverrideFp32(decodedAlgo, problem.m, problem.n, problem.k, fp32Tiling);
+    }
+    if (problem.bias != nullptr) {
+        // Both NZ axes need 16-element tile pitches for transpose-aware L0 loads.
+        // Logical tails remain m/n/k; the kernel copies out only those valid elements.
+        constexpr uint32_t nzAlignment = 16U;
+        fp32Tiling.baseM = CeilAlign(fp32Tiling.baseM, nzAlignment);
+        fp32Tiling.baseN = CeilAlign(fp32Tiling.baseN, nzAlignment);
+        fp32Tiling.baseK = CeilAlign(fp32Tiling.baseK, nzAlignment);
+        fp32Tiling.kL1 = CeilAlign(fp32Tiling.kL1, nzAlignment);
+        fp32Tiling.alignedNz = 1U;
+    }
+    const aclError launchErr = matmul_fp32_do(
+        AsBytes(problem.A), AsBytes(problem.B), static_cast<uint8_t*>(dRawAddr), fp32Tiling, problem.numBlocks,
+        problem.stream);
+    if (launchErr != ACL_SUCCESS) {
+        OP_LOGE("aclblasLtMatmul", "matmul_fp32_do launch failed: %d", static_cast<int>(launchErr));
+        return ACLBLAS_STATUS_EXECUTION_FAILED;
+    }
+    return ACLBLAS_STATUS_SUCCESS;
+}
+
+#if defined(ENABLE_BLASLT_MXFP8) && (ENABLE_BLASLT_MXFP8)
+// Step 1 (MXFP8): MMAD launch with status check (issue #1916).
+aclblasStatus_t LaunchMxfp8Mmad(const MatmulProblem& problem, void* dRawAddr)
+{
+    QuantMatmulTilingData mxfp8Tiling;
+    matmul_mxfp8_get_tiling(
+        problem.m, problem.n, problem.k, problem.transA, problem.transB, problem.numBlocks, mxfp8Tiling);
+    const aclError launchErr = matmul_mxfp8_do(
+        AsBytes(problem.A), AsBytes(problem.B), static_cast<uint8_t*>(problem.scaleA),
+        static_cast<uint8_t*>(problem.scaleB), static_cast<uint8_t*>(dRawAddr), mxfp8Tiling, problem.transA,
+        problem.transB, problem.stream);
+    if (launchErr != ACL_SUCCESS) {
+        OP_LOGE("aclblasLtMatmul", "matmul_mxfp8_do launch failed: %d", static_cast<int>(launchErr));
+        return ACLBLAS_STATUS_EXECUTION_FAILED;
+    }
+    return ACLBLAS_STATUS_SUCCESS;
+}
+
+// Step 1 (MXFP4): MMAD launch with status check (issue #1916).
+aclblasStatus_t LaunchMxfp4Mmad(const MatmulProblem& problem, void* dRawAddr)
+{
+    QuantMatmulTilingData mxfp4Tiling;
+    matmul_mxfp4_get_tiling(
+        problem.m, problem.n, problem.k, problem.transA, problem.transB, problem.numBlocks, mxfp4Tiling);
+    const aclError launchErr = matmul_mxfp4_do(
+        AsBytes(problem.A), AsBytes(problem.B), static_cast<uint8_t*>(problem.scaleA),
+        static_cast<uint8_t*>(problem.scaleB), static_cast<uint8_t*>(dRawAddr), mxfp4Tiling, problem.dtypeD,
+        problem.transA, problem.transB, problem.stream);
+    if (launchErr != ACL_SUCCESS) {
+        OP_LOGE("aclblasLtMatmul", "matmul_mxfp4_do launch failed: %d", static_cast<int>(launchErr));
+        return ACLBLAS_STATUS_EXECUTION_FAILED;
+    }
+    return ACLBLAS_STATUS_SUCCESS;
+}
+#endif // ENABLE_BLASLT_MXFP8
+
 // Step 1: route to the MMAD kernel matching the input dtype pair (FP32 / MXFP8 / MXFP4) and write the
 // raw product into dRawAddr. decodedAlgo only steers the FP32 auto-tiling when hasDecodedAlgo is set.
 aclblasStatus_t LaunchMmadKernel(
     const MatmulProblem& problem, void* dRawAddr, bool hasDecodedAlgo, const PackedAlgo& decodedAlgo)
 {
-    const uint64_t m = problem.m;
-    const uint64_t n = problem.n;
-    const uint64_t k = problem.k;
-    const uint32_t numBlocks = problem.numBlocks;
-    const aclrtStream stream = problem.stream;
-    const aclDataType dtypeA = problem.dtypeA;
-    const aclDataType dtypeB = problem.dtypeB;
-#if defined(ENABLE_BLASLT_MXFP8) && (ENABLE_BLASLT_MXFP8)
-    const aclDataType dtypeD = problem.dtypeD; // consumed by the MXFP4 launch entry only
-#endif // ENABLE_BLASLT_MXFP8
-    const bool transA = problem.transA;
-    const bool transB = problem.transB;
-
-    if (dtypeA == ACL_FLOAT && dtypeB == ACL_FLOAT) {
-        MatmulFp32TilingData fp32Tiling;
-        matmul_fp32_get_tiling(m, n, k, transA, transB, problem.lda, problem.ldb, numBlocks, fp32Tiling);
-        if (hasDecodedAlgo) {
-            ApplyAlgoTilingOverrideFp32(decodedAlgo, m, n, k, fp32Tiling);
-        }
-        if (problem.bias != nullptr) {
-            // Both NZ axes need 16-element tile pitches for transpose-aware L0 loads.
-            // Logical tails remain m/n/k; the kernel copies out only those valid elements.
-            constexpr uint32_t nzAlignment = 16U;
-            fp32Tiling.baseM = CeilAlign(fp32Tiling.baseM, nzAlignment);
-            fp32Tiling.baseN = CeilAlign(fp32Tiling.baseN, nzAlignment);
-            fp32Tiling.baseK = CeilAlign(fp32Tiling.baseK, nzAlignment);
-            fp32Tiling.kL1 = CeilAlign(fp32Tiling.kL1, nzAlignment);
-            fp32Tiling.alignedNz = 1U;
-        }
-        matmul_fp32_do(
-            AsBytes(problem.A), AsBytes(problem.B), static_cast<uint8_t*>(dRawAddr), fp32Tiling, numBlocks, stream);
-        return ACLBLAS_STATUS_SUCCESS;
+    if (problem.dtypeA == ACL_FLOAT && problem.dtypeB == ACL_FLOAT) {
+        return LaunchFp32Mmad(problem, dRawAddr, hasDecodedAlgo, decodedAlgo);
     }
     // MXFP8/MXFP4 call sites are compiled only together with their definitions (see the include
     // guard note above). With the gate off, well-formed MX requests fall through to the
     // NOT_SUPPORTED return below, matching the unsupported-dtype fallback semantics.
 #if defined(ENABLE_BLASLT_MXFP8) && (ENABLE_BLASLT_MXFP8)
-    if (IsMxfp8Type(dtypeA) && IsMxfp8Type(dtypeB)) {
+    if (IsMxfp8Type(problem.dtypeA) && IsMxfp8Type(problem.dtypeB)) {
         // issue #802: 内核固定 E4M3FN 位型，E5M2 输入到达分发层（如序列化 algo 复用等绕过
         // 前置校验链的路径）时也明确拒绝，不静默按 E4M3 解码。
-        if (dtypeA == ACL_FLOAT8_E5M2 || dtypeB == ACL_FLOAT8_E5M2) {
+        if (problem.dtypeA == ACL_FLOAT8_E5M2 || problem.dtypeB == ACL_FLOAT8_E5M2) {
             return ACLBLAS_STATUS_NOT_SUPPORTED;
         }
         if (problem.scaleA == nullptr || problem.scaleB == nullptr) {
             return ACLBLAS_STATUS_INVALID_VALUE;
         }
-        QuantMatmulTilingData mxfp8Tiling;
-        matmul_mxfp8_get_tiling(m, n, k, transA, transB, numBlocks, mxfp8Tiling);
-        matmul_mxfp8_do(
-            AsBytes(problem.A), AsBytes(problem.B), static_cast<uint8_t*>(problem.scaleA),
-            static_cast<uint8_t*>(problem.scaleB), static_cast<uint8_t*>(dRawAddr), mxfp8Tiling, transA, transB,
-            stream);
-        return ACLBLAS_STATUS_SUCCESS;
+        return LaunchMxfp8Mmad(problem, dRawAddr);
     }
-    if (IsMxfp4Type(dtypeA) && IsMxfp4Type(dtypeB)) {
+    if (IsMxfp4Type(problem.dtypeA) && IsMxfp4Type(problem.dtypeB)) {
         if (problem.scaleA == nullptr || problem.scaleB == nullptr) {
             return ACLBLAS_STATUS_INVALID_VALUE;
         }
-        QuantMatmulTilingData mxfp4Tiling;
-        matmul_mxfp4_get_tiling(m, n, k, transA, transB, numBlocks, mxfp4Tiling);
-        matmul_mxfp4_do(
-            AsBytes(problem.A), AsBytes(problem.B), static_cast<uint8_t*>(problem.scaleA),
-            static_cast<uint8_t*>(problem.scaleB), static_cast<uint8_t*>(dRawAddr), mxfp4Tiling, dtypeD, transA, transB,
-            stream);
-        return ACLBLAS_STATUS_SUCCESS;
+        return LaunchMxfp4Mmad(problem, dRawAddr);
     }
 #endif // ENABLE_BLASLT_MXFP8
     return ACLBLAS_STATUS_NOT_SUPPORTED;
@@ -210,20 +236,27 @@ aclblasStatus_t LaunchEpilogue(const MatmulProblem& problem, void* dRawAddr, boo
     }
 
     if (problem.bias != nullptr) {
-        epilogue_fp32_bias_do(
+        const aclError biasErr = epilogue_fp32_bias_do(
             static_cast<float*>(dRawAddr), static_cast<const float*>(problem.C), static_cast<float*>(problem.D),
-            problem.bias, static_cast<uint32_t>(m), static_cast<uint32_t>(n), ldc, ldd, alphaValue, betaValue,
-            stream);
+            problem.bias, static_cast<uint32_t>(m), static_cast<uint32_t>(n), ldc, ldd, alphaValue, betaValue, stream);
+        if (biasErr != ACL_SUCCESS) {
+            OP_LOGE("aclblasLtMatmul", "epilogue_fp32_bias_do launch failed: %d", static_cast<int>(biasErr));
+            return ACLBLAS_STATUS_EXECUTION_FAILED;
+        }
         return ACLBLAS_STATUS_SUCCESS;
     }
 
-    epilogue_alpha_beta_do(
+    const aclError epilogueErr = epilogue_alpha_beta_do(
         static_cast<uint8_t*>(dRawAddr),
         (problem.devicePointerMode || betaValue != 0.0f) ? AsBytes(problem.C) : nullptr,
         static_cast<uint8_t*>(problem.D), static_cast<uint32_t>(m), static_cast<uint32_t>(n), ldc, ldd, lddRaw,
         alphaValue, betaValue, dtypeC, dtypeDRaw, problem.dtypeD, stream,
         problem.devicePointerMode ? static_cast<const float*>(problem.alphaDevice) : nullptr,
         problem.devicePointerMode ? static_cast<const float*>(problem.betaDevice) : nullptr);
+    if (epilogueErr != ACL_SUCCESS) {
+        OP_LOGE("aclblasLtMatmul", "epilogue_alpha_beta_do launch failed: %d", static_cast<int>(epilogueErr));
+        return ACLBLAS_STATUS_EXECUTION_FAILED;
+    }
     return ACLBLAS_STATUS_SUCCESS;
 }
 
