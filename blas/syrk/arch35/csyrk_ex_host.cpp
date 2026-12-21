@@ -129,6 +129,8 @@ aclblasStatus_t ReadComplexScalars(
     ret = aclrtMemcpyAsync(
         &hBeta, sizeof(aclblasComplex), beta, sizeof(aclblasComplex), ACL_MEMCPY_DEVICE_TO_HOST, stream);
     if (ret != ACL_SUCCESS) {
+        // Drain the already queued alpha copy before the caller's stack frame goes away.
+        (void)aclrtSynchronizeStream(stream);
         return ACLBLAS_STATUS_INTERNAL_ERROR;
     }
     ret = aclrtSynchronizeStream(stream);

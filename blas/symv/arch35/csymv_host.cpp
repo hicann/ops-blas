@@ -21,6 +21,7 @@
 #include "log/log.h"
 #include "cann_ops_blas.h"
 #include "common/helper/aclblas_handle_internal.h"
+#include "common/helper/complex_scalar_source.h"
 #include "common/helper/host_utils.h"
 #include "common/helper/kernel_constant.h"
 #include "csymv_tiling_data.h"
@@ -36,25 +37,6 @@ aclError csymv_kernel_do(
 
 namespace {
 
-struct ComplexScalarSource {
-    aclblasComplex value{0.0f, 0.0f};
-    bool isDevice = false;
-};
-
-struct CsymvArguments {
-    aclblasHandle_t handle;
-    aclblasFillMode_t uplo;
-    int n;
-    const aclblasComplex* alpha;
-    const aclblasComplex* a;
-    int lda;
-    const aclblasComplex* x;
-    int incx;
-    const aclblasComplex* beta;
-    aclblasComplex* y;
-    int incy;
-};
-
 struct CsymvLaunchPlan {
     CsymvTilingData tiling{};
     aclrtStream stream = nullptr;
@@ -65,78 +47,6 @@ struct CsymvLaunchPlan {
 inline bool IsZero(const aclblasComplex& value) { return value.real == 0.0f && value.imag == 0.0f; }
 
 inline bool IsOne(const aclblasComplex& value) { return value.real == 1.0f && value.imag == 0.0f; }
-
-aclblasStatus_t PrepareScalarSource(const aclblasComplex* ptr, const char* name, ComplexScalarSource& source)
-{
-    aclrtPtrAttributes attributes{};
-    aclError ret = aclrtPointerGetAttributes(ptr, &attributes);
-    if (ret != ACL_SUCCESS) {
-        OP_LOGE("aclblasCsymv", "aclrtPointerGetAttributes failed for %s, ret=%d", name, ret);
-        return ACLBLAS_STATUS_INVALID_VALUE;
-    }
-    source.isDevice = attributes.location.type == ACL_MEM_LOCATION_TYPE_DEVICE;
-    if (!source.isDevice) {
-        source.value = *ptr;
-    }
-    return ACLBLAS_STATUS_SUCCESS;
-}
-
-aclblasStatus_t ResolveDeviceScalars(
-    const aclblasComplex* alpha, const aclblasComplex* beta, aclrtStream stream, ComplexScalarSource& alphaSource,
-    ComplexScalarSource& betaSource)
-{
-    bool copied = false;
-    if (alphaSource.isDevice) {
-        aclError ret = aclrtMemcpyAsync(
-            &alphaSource.value, sizeof(alphaSource.value), alpha, sizeof(*alpha), ACL_MEMCPY_DEVICE_TO_HOST, stream);
-        if (ret != ACL_SUCCESS) {
-            OP_LOGE("aclblasCsymv", "copying alpha from device failed, ret=%d", ret);
-            return ACLBLAS_STATUS_INTERNAL_ERROR;
-        }
-        copied = true;
-    }
-    if (betaSource.isDevice) {
-        aclError ret = aclrtMemcpyAsync(
-            &betaSource.value, sizeof(betaSource.value), beta, sizeof(*beta), ACL_MEMCPY_DEVICE_TO_HOST, stream);
-        if (ret != ACL_SUCCESS) {
-            OP_LOGE("aclblasCsymv", "copying beta from device failed, ret=%d", ret);
-            return ACLBLAS_STATUS_INTERNAL_ERROR;
-        }
-        copied = true;
-    }
-    if (copied) {
-        aclError ret = aclrtSynchronizeStream(stream);
-        if (ret != ACL_SUCCESS) {
-            OP_LOGE("aclblasCsymv", "synchronizing scalar copies failed, ret=%d", ret);
-            return ACLBLAS_STATUS_INTERNAL_ERROR;
-        }
-    }
-    return ACLBLAS_STATUS_SUCCESS;
-}
-
-aclblasStatus_t ValidateFixedParams(
-    aclblasFillMode_t uplo, int n, int lda, int incx, int incy, const aclblasComplex* alpha, const aclblasComplex* beta)
-{
-    if (uplo != ACLBLAS_UPPER && uplo != ACLBLAS_LOWER) {
-        OP_LOGE("aclblasCsymv", "invalid uplo=%d", static_cast<int>(uplo));
-        return ACLBLAS_STATUS_INVALID_ENUM;
-    }
-    if (lda < std::max(1, n)) {
-        OP_LOGE("aclblasCsymv", "invalid lda=%d, n=%d", lda, n);
-        return ACLBLAS_STATUS_INVALID_VALUE;
-    }
-    // issue #1408: INT32_MIN has no legitimate use (negation is signed-overflow UB and the
-    // element offsets it produces address outside the vector), reject it like chemv arch35.
-    if (incx == 0 || incy == 0 || incx == INT32_MIN || incy == INT32_MIN) {
-        OP_LOGE("aclblasCsymv", "incx and incy must not be zero or INT32_MIN");
-        return ACLBLAS_STATUS_INVALID_VALUE;
-    }
-    if (alpha == nullptr || beta == nullptr) {
-        OP_LOGE("aclblasCsymv", "alpha and beta must not be nullptr");
-        return ACLBLAS_STATUS_INVALID_VALUE;
-    }
-    return ACLBLAS_STATUS_SUCCESS;
-}
 
 CsymvTilingData MakeTilingData(
     uint32_t numBlocks, int n, int lda, aclblasFillMode_t uplo, const ComplexScalarSource& alpha,
@@ -162,60 +72,6 @@ CsymvTilingData MakeTilingData(
     return tiling;
 }
 
-aclblasStatus_t ValidateCall(const CsymvArguments& args, bool& complete)
-{
-    complete = false;
-    if (args.handle == nullptr) {
-        OP_LOGE("aclblasCsymv", "handle is nullptr");
-        return ACLBLAS_STATUS_HANDLE_IS_NULLPTR;
-    }
-    if (args.n < 0) {
-        OP_LOGE("aclblasCsymv", "invalid n=%d", args.n);
-        return ACLBLAS_STATUS_INVALID_VALUE;
-    }
-    if (args.n == 0) {
-        complete = true;
-        return ACLBLAS_STATUS_SUCCESS;
-    }
-    return ValidateFixedParams(args.uplo, args.n, args.lda, args.incx, args.incy, args.alpha, args.beta);
-}
-
-aclblasStatus_t PrepareExecution(
-    const CsymvArguments& args, ComplexScalarSource& alphaSource, ComplexScalarSource& betaSource, bool& complete)
-{
-    aclblasStatus_t status = PrepareScalarSource(args.alpha, "alpha", alphaSource);
-    if (status != ACLBLAS_STATUS_SUCCESS) {
-        return status;
-    }
-    status = PrepareScalarSource(args.beta, "beta", betaSource);
-    if (status != ACLBLAS_STATUS_SUCCESS) {
-        return status;
-    }
-
-    const bool hasMissingDataPointer = args.a == nullptr || args.x == nullptr || args.y == nullptr;
-    if (hasMissingDataPointer) {
-        status = ResolveDeviceScalars(args.alpha, args.beta, args.handle->stream, alphaSource, betaSource);
-        if (status != ACLBLAS_STATUS_SUCCESS) {
-            return status;
-        }
-    }
-    const bool scalarValuesKnown = (!alphaSource.isDevice && !betaSource.isDevice) || hasMissingDataPointer;
-    if (!scalarValuesKnown) {
-        return ACLBLAS_STATUS_SUCCESS;
-    }
-
-    const bool alphaIsZero = IsZero(alphaSource.value);
-    complete = alphaIsZero && IsOne(betaSource.value);
-    if (!alphaIsZero && (args.a == nullptr || args.x == nullptr)) {
-        OP_LOGE("aclblasCsymv", "A and x must not be nullptr when alpha is nonzero");
-        return ACLBLAS_STATUS_INVALID_VALUE;
-    }
-    if (!complete && args.y == nullptr) {
-        OP_LOGE("aclblasCsymv", "y must not be nullptr when the result is written");
-        return ACLBLAS_STATUS_INVALID_VALUE;
-    }
-    return ACLBLAS_STATUS_SUCCESS;
-}
 
 aclblasStatus_t BuildLaunchPlan(
     const CsymvArguments& args, const ComplexScalarSource& alphaSource, const ComplexScalarSource& betaSource,
@@ -287,23 +143,7 @@ aclblasStatus_t LaunchCsymv(
 
 aclblasStatus_t ExecuteCsymv(const CsymvArguments& args)
 {
-    bool complete = false;
-    aclblasStatus_t status = ValidateCall(args, complete);
-    if (status != ACLBLAS_STATUS_SUCCESS || complete) {
-        return status;
-    }
-    ComplexScalarSource alphaSource;
-    ComplexScalarSource betaSource;
-    status = PrepareExecution(args, alphaSource, betaSource, complete);
-    if (status != ACLBLAS_STATUS_SUCCESS || complete) {
-        return status;
-    }
-    CsymvLaunchPlan plan;
-    status = BuildLaunchPlan(args, alphaSource, betaSource, plan);
-    if (status != ACLBLAS_STATUS_SUCCESS) {
-        return status;
-    }
-    return LaunchCsymv(args, alphaSource, betaSource, plan);
+    return ExecuteCsymvFlow<CsymvLaunchPlan>(args, true, BuildLaunchPlan, LaunchCsymv);
 }
 
 } // namespace

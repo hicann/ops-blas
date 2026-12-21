@@ -61,23 +61,7 @@ static inline aclblasStatus_t ReadAlphaBetaFromDevice(
         betaVal = *beta;
         return ACLBLAS_STATUS_SUCCESS;
     }
-    aclError aclRet =
-        aclrtMemcpyAsync(&alphaVal, sizeof(float), alpha, sizeof(float), ACL_MEMCPY_DEVICE_TO_HOST, stream);
-    if (aclRet != ACL_SUCCESS) {
-        OP_LOGE(opTag, "aclrtMemcpyAsync alpha D2H failed, ret=%d", aclRet);
-        return ACLBLAS_STATUS_INTERNAL_ERROR;
-    }
-    aclRet = aclrtMemcpyAsync(&betaVal, sizeof(float), beta, sizeof(float), ACL_MEMCPY_DEVICE_TO_HOST, stream);
-    if (aclRet != ACL_SUCCESS) {
-        OP_LOGE(opTag, "aclrtMemcpyAsync beta D2H failed, ret=%d", aclRet);
-        return ACLBLAS_STATUS_INTERNAL_ERROR;
-    }
-    aclRet = aclrtSynchronizeStream(stream);
-    if (aclRet != ACL_SUCCESS) {
-        OP_LOGE(opTag, "aclrtSynchronizeStream for D2H failed, ret=%d", aclRet);
-        return ACLBLAS_STATUS_INTERNAL_ERROR;
-    }
-    return ACLBLAS_STATUS_SUCCESS;
+    return ReadTwoDeviceScalarsD2H(alpha, beta, alphaVal, betaVal, stream, opTag);
 }
 
 template <typename T>

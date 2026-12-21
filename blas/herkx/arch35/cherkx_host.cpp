@@ -141,6 +141,8 @@ static aclblasStatus_t ReadCherkxScalarsFromDevice(
     aclRet = aclrtMemcpyAsync(&betaVal, sizeof(float), beta, sizeof(float), ACL_MEMCPY_DEVICE_TO_HOST, stream);
     if (aclRet != ACL_SUCCESS) {
         OP_LOGE(OP_TAG, "aclrtMemcpyAsync beta D2H failed, ret=%d", aclRet);
+        // Drain the already queued alpha copy before the caller's stack frame goes away.
+        (void)aclrtSynchronizeStream(stream);
         return ACLBLAS_STATUS_INTERNAL_ERROR;
     }
     aclRet = aclrtSynchronizeStream(stream);

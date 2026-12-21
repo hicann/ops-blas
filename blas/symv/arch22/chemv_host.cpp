@@ -112,6 +112,8 @@ aclblasStatus_t ReadChemvScalars(
     } else if (
         aclrtMemcpyAsync(&betaVal, sizeof(betaVal), beta, sizeof(betaVal), ACL_MEMCPY_DEVICE_TO_HOST, handle->stream) !=
         ACL_SUCCESS) {
+        // Drain an alpha D2H copy that may already be in flight before returning.
+        (void)aclrtSynchronizeStream(handle->stream);
         return ACLBLAS_STATUS_INTERNAL_ERROR;
     }
     if ((alphaDevice || betaDevice) && aclrtSynchronizeStream(handle->stream) != ACL_SUCCESS) {

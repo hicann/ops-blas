@@ -93,6 +93,8 @@ static aclblasStatus_t CopyComplexScalarsD2H(
         &hostBeta, sizeof(aclblasComplex), beta, sizeof(aclblasComplex), ACL_MEMCPY_DEVICE_TO_HOST, stream);
     if (ret != ACL_SUCCESS) {
         OP_LOGE(OP_TAG, "aclrtMemcpyAsync beta D2H failed, ret=%d", ret);
+        // Drain the already queued alpha copy before the caller's stack frame goes away.
+        (void)aclrtSynchronizeStream(stream);
         return ACLBLAS_STATUS_INTERNAL_ERROR;
     }
     ret = aclrtSynchronizeStream(stream);

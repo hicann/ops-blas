@@ -115,22 +115,7 @@ template <typename T>
 static inline aclblasStatus_t CBlas3ReadScalarsFromDevice(
     const T* alpha, const T* beta, T& alphaVal, T& betaVal, aclrtStream stream, const char* opTag)
 {
-    aclError aclRet = aclrtMemcpyAsync(&alphaVal, sizeof(T), alpha, sizeof(T), ACL_MEMCPY_DEVICE_TO_HOST, stream);
-    if (aclRet != ACL_SUCCESS) {
-        OP_LOGE(opTag, "aclrtMemcpyAsync alpha D2H failed, ret=%d", aclRet);
-        return ACLBLAS_STATUS_INTERNAL_ERROR;
-    }
-    aclRet = aclrtMemcpyAsync(&betaVal, sizeof(T), beta, sizeof(T), ACL_MEMCPY_DEVICE_TO_HOST, stream);
-    if (aclRet != ACL_SUCCESS) {
-        OP_LOGE(opTag, "aclrtMemcpyAsync beta D2H failed, ret=%d", aclRet);
-        return ACLBLAS_STATUS_INTERNAL_ERROR;
-    }
-    aclRet = aclrtSynchronizeStream(stream);
-    if (aclRet != ACL_SUCCESS) {
-        OP_LOGE(opTag, "aclrtSynchronizeStream for D2H failed, ret=%d", aclRet);
-        return ACLBLAS_STATUS_INTERNAL_ERROR;
-    }
-    return ACLBLAS_STATUS_SUCCESS;
+    return ReadTwoDeviceScalarsD2H(alpha, beta, alphaVal, betaVal, stream, opTag);
 }
 
 // Logical shape of the rank-K operators' A operand, plus which GEMM operand has

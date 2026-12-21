@@ -265,6 +265,7 @@ static aclblasStatus_t ReadCsyr2kScalars(
     if (!betaDev) {
         if (memcpy_s(&betaVal, sizeof(betaVal), beta, sizeof(*beta)) != EOK) {
             OP_LOGE(OP_TAG, "copy host beta failed");
+            if (alphaDev) (void)aclrtSynchronizeStream(stream);
             return ACLBLAS_STATUS_INTERNAL_ERROR;
         }
     } else {
@@ -272,6 +273,7 @@ static aclblasStatus_t ReadCsyr2kScalars(
             &betaVal, sizeof(betaVal), beta, sizeof(*beta), ACL_MEMCPY_DEVICE_TO_HOST, stream);
         if (ret != ACL_SUCCESS) {
             OP_LOGE(OP_TAG, "aclrtMemcpyAsync beta D2H failed, ret=%d", static_cast<int>(ret));
+            if (alphaDev) (void)aclrtSynchronizeStream(stream);
             return ACLBLAS_STATUS_INTERNAL_ERROR;
         }
     }
