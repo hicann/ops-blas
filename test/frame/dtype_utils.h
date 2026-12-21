@@ -65,6 +65,13 @@ inline uint8_t floatToFp8E4m3(float val)
     if (absVal > maxVal)
         absVal = maxVal;
 
+    if (absVal < 0x1p-6f) {
+        // issue #1202: 次正规区步长固定为 2^-9，就进舍入允许尾数进位到 8——
+        // 位型 8 即最小正规数 2^-6（0x08/0x88），不得钳为最大次正规 7
+        int submant = static_cast<int>(absVal * 512.0f + 0.5f);
+        return static_cast<uint8_t>((sign << 7) | submant);
+    }
+
     int eExp = static_cast<int>(std::floor(std::log2(absVal)));
     float norm = absVal / std::pow(2.0f, eExp);
     int eMant = static_cast<int>((norm - 1.0f) * 8.0f + 0.5f);
@@ -82,13 +89,6 @@ inline uint8_t floatToFp8E4m3(float val)
         if (eMant > 6) {
             eMant = 6;
         }
-    }
-    if (eExp <= 0) {
-        float subVal = absVal / std::pow(2.0f, -6.0f);
-        int submant = static_cast<int>(subVal * 8.0f + 0.5f);
-        if (submant > 7)
-            submant = 7;
-        return static_cast<uint8_t>((sign << 7) | submant);
     }
     return static_cast<uint8_t>((sign << 7) | (eExp << 3) | eMant);
 }
@@ -135,6 +135,13 @@ inline uint8_t floatToFp8E5m2(float val)
     if (absVal > maxVal)
         absVal = maxVal;
 
+    if (absVal < 0x1p-14f) {
+        // issue #1202: 次正规区步长固定为 2^-16，就进舍入允许尾数进位到 4——
+        // 位型 4 即最小正规数 2^-14（0x04/0x84），不得钳为最大次正规 3
+        int submant = static_cast<int>(absVal * 65536.0f + 0.5f);
+        return static_cast<uint8_t>((sign << 7) | submant);
+    }
+
     int eExp = static_cast<int>(std::floor(std::log2(absVal)));
     float norm = absVal / std::pow(2.0f, eExp);
     int eMant = static_cast<int>((norm - 1.0f) * 4.0f + 0.5f);
@@ -147,13 +154,6 @@ inline uint8_t floatToFp8E5m2(float val)
     if (eExp >= 31) {
         eExp = 31;
         eMant = 0;
-    }
-    if (eExp <= 0) {
-        float subVal = absVal / std::pow(2.0f, -14.0f);
-        int submant = static_cast<int>(subVal * 4.0f + 0.5f);
-        if (submant > 3)
-            submant = 3;
-        return static_cast<uint8_t>((sign << 7) | submant);
     }
     return static_cast<uint8_t>((sign << 7) | (eExp << 2) | eMant);
 }

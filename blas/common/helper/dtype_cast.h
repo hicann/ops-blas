@@ -16,12 +16,12 @@
 namespace blas_common {
 
 template <typename To, typename From>
-inline To BitCast(const From &value)
+inline To BitCast(const From& value)
 {
     static_assert(sizeof(To) == sizeof(From), "BitCast requires same-sized types");
     To result{};
-    auto *dst = reinterpret_cast<uint8_t *>(&result);
-    const auto *src = reinterpret_cast<const uint8_t *>(&value);
+    auto* dst = reinterpret_cast<uint8_t*>(&result);
+    const auto* src = reinterpret_cast<const uint8_t*>(&value);
     for (size_t i = 0; i < sizeof(To); ++i) {
         dst[i] = src[i];
     }
@@ -61,13 +61,20 @@ inline uint16_t FloatToHalf(float value)
     uint32_t abs = bits & 0x7fffffffu;
     if (abs >= 0x7f800000u) {
         uint16_t payload = static_cast<uint16_t>((abs & 0x007fffffu) >> 13);
-        return static_cast<uint16_t>(sign | 0x7c00u | payload | (payload == 0 ? 0 : 1));
+        // issue #1377: 仅低 13 位尾数非零的 FP32 NaN 负载窄化后全零，若不加尾数位
+        // 会编码成 Inf；NaN 必须置尾数位保持 NaN，Inf（abs == 0x7f800000）保持无穷。
+        // 对齐同文件 FloatToBf16 的 NaN 负载保留先例。
+        return static_cast<uint16_t>(sign | 0x7c00u | payload | (abs > 0x7f800000u ? 1u : 0u));
     }
     int32_t exponent = static_cast<int32_t>((abs >> 23) & 0xffu) - 127 + 15;
     uint32_t mantissa = abs & 0x007fffffu;
-    if (exponent >= 31) { return static_cast<uint16_t>(sign | 0x7c00u); }
+    if (exponent >= 31) {
+        return static_cast<uint16_t>(sign | 0x7c00u);
+    }
     if (exponent <= 0) {
-        if (exponent < -10) { return static_cast<uint16_t>(sign); }
+        if (exponent < -10) {
+            return static_cast<uint16_t>(sign);
+        }
         mantissa |= 0x00800000u;
         uint32_t shift = static_cast<uint32_t>(14 - exponent);
         uint32_t rounded = (mantissa + ((1u << (shift - 1)) - 1u) + ((mantissa >> shift) & 1u)) >> shift;
@@ -77,10 +84,11 @@ inline uint16_t FloatToHalf(float value)
     if ((roundedMantissa & 0x00800000u) != 0) {
         roundedMantissa = 0;
         ++exponent;
-        if (exponent >= 31) { return static_cast<uint16_t>(sign | 0x7c00u); }
+        if (exponent >= 31) {
+            return static_cast<uint16_t>(sign | 0x7c00u);
+        }
     }
-    return static_cast<uint16_t>(sign | static_cast<uint32_t>(exponent) << 10 |
-                                 (roundedMantissa >> 13));
+    return static_cast<uint16_t>(sign | static_cast<uint32_t>(exponent) << 10 | (roundedMantissa >> 13));
 }
 
 inline float Bf16ToFloat(uint16_t value)

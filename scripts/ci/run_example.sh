@@ -327,6 +327,18 @@ if [ "$run_all" = true ]; then
     # RUN_FLAGS=--no-smoke bash run_example.sh all。
     if [[ "${RUN_FLAGS:-}" != *"--no-smoke"* ]]; then
         extra_flags="${extra_flags} --smoke"
+        # issue #1288：变更全部落在共享测试辅助头（test/frame/*.h、
+        # blas/common/helper/*.h）与 CI 脚本/文档/宿主回归时，build.sh 在全量
+        # 编译后按编译依赖文件把冒烟收窄到实际消费这些头的算子；识别失败或
+        # 混合变更保持全量冒烟。
+        resolve_diff_base
+        if [ "$diff_base_invalid" = "false" ]; then
+            shared_headers=$(python3 scripts/ci/frame_smoke.py detect "$pr_filelist" "$base_branch" || true)
+            if [ -n "$shared_headers" ]; then
+                export BLAS_SHARED_HEADERS="$shared_headers"
+                echo "Shared-header-only change (${shared_headers}); smoke narrowed by build dependencies."
+            fi
+        fi
     fi
     if [ -n "$soc_version" ]; then
         cmd="bash build.sh --run --soc=$soc_version ${extra_flags}"

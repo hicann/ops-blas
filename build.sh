@@ -495,6 +495,25 @@ if [ "${RUN_TEST}" == "ON" ]; then
     done
 
     # ------------------------------------------------------------
+    # 共享头依赖选测（issue #1288）：run_example.sh 检测到变更全部落在共享
+    # 测试辅助头（test/frame/*.h、blas/common/helper/*.h）与 CI 脚本/文档/
+    # 宿主回归时导出 BLAS_SHARED_HEADERS。此时全量编译已完成，按编译依赖
+    # 文件（.d）把可运行算子收窄到实际消费这些头的算子；选中的算子执行
+    # 全量用例（含固定回归，不做 CSV 抽样）。解析失败或收窄结果为空时
+    # 保守回退全量冒烟。
+    # ------------------------------------------------------------
+    if [ -n "${BLAS_SHARED_HEADERS:-}" ] && [ "${#RUNNABLE_OPS[@]}" -gt 0 ]; then
+        if selected=$(python3 "${BASE_PATH}/scripts/ci/frame_smoke.py" select "${BUILD_DIR}" \
+                ${BLAS_SHARED_HEADERS} "${RUNNABLE_OPS[@]}") && [ -n "$selected" ]; then
+            read -r -a RUNNABLE_OPS <<< "$selected"
+            BLAS_SMOKE=OFF
+            echo "Shared-header dependency selection: ${RUNNABLE_OPS[*]} (full cases, no sampling)."
+        else
+            echo "Shared-header selection unavailable, keeping full smoke scope."
+        fi
+    fi
+
+    # ------------------------------------------------------------
     # 冒烟抽样（issue #457·方案2）：BLAS_SMOKE=ON 时按 CSV 分级抽样生成
     # BLAS_TEST_CASES，与显式 CSV 增量名单取并集。负例与边界全保，groups 内等距取样。
     # 未生成条目的算子（无 CSV/解析失败）保持该算子全量。
