@@ -24,11 +24,17 @@ endif()
 # 确保输出目录存在
 file(MAKE_DIRECTORY "${CPACK_PACKAGE_DIRECTORY}")
 
+# 离线副本可能没有执行权限。找不到解释器时保留直接执行脚本的方式。
+find_program(MAKESELF_SHELL NAMES sh bash)
+if(NOT MAKESELF_SHELL)
+  set(MAKESELF_SHELL "")
+endif()
+
 # 使用 makeself 将 staging 目录打包为 .run 自解压包
 # startup_script 为 install.sh，支持 --install、--uninstall、--install-path 等参数
 # WORKING_DIRECTORY 确保 --help-header 能正确找到 help.info（路径相对于 staging 目录）
 execute_process(
-  COMMAND "${MAKESELF_SCRIPT}" --nocomp
+  COMMAND ${MAKESELF_SHELL} "${MAKESELF_SCRIPT}" --nocomp
           --help-header share/info/ops_blas/help.info
           "${CPACK_TEMPORARY_DIRECTORY}" "${RUN_FILE}"
           "${CPACK_PACKAGE_NAME} ${CPACK_PACKAGE_VERSION}"
