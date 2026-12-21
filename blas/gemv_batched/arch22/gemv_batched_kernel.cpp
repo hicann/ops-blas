@@ -258,7 +258,7 @@ private:
         const uint32_t maxTileGroups = SafeDivU32(mGroups_ + tiling_.tilesPerBatch - 1U, tiling_.tilesPerBatch);
         const uint32_t maxTileRows = (maxTileGroups * ROW_ALIGN < tiling_.m) ? (maxTileGroups * ROW_ALIGN) : tiling_.m;
         const uint32_t maxStoreRows = (maxTileRows < N_ROW_TILE) ? maxTileRows : N_ROW_TILE;
-        InitStoreMergeOffsets<TOut>(storeOffUb_, geom_.incy64, maxStoreRows, ev_.vS, ev_.sV);
+        InitStoreMergeOffsets<TOut, true>(storeOffUb_, geom_.incy64, maxStoreRows, ev_.vS, ev_.sV);
 
         const uint64_t totalTiles = static_cast<uint64_t>(tiling_.batchCount) * tiling_.tilesPerBatch;
         const uint32_t uCores = tiling_.usedCoreNum;

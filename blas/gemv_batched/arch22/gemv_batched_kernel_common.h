@@ -144,7 +144,7 @@ struct GemvPtrCache {
         uint32_t b, uint32_t bEnd, bool batchContig, GlobalTensor<uint64_t> aArrGm, GlobalTensor<uint64_t> xArrGm,
         GlobalTensor<uint64_t> yArrGm, LocalTensor<uint64_t> ptrUb, event_t evtMte2S, event_t evtSMte2)
     {
-        if (!batchContig && b == cachedBatch) {
+        if (b == cachedBatch) {
             return false;
         }
         if (!batchContig || chunkBase == INVALID_BATCH_IDX || b < chunkBase || b >= chunkBase + chunkLen) {

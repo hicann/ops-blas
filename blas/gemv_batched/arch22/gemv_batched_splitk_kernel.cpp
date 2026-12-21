@@ -27,6 +27,10 @@ constexpr uint32_t SK_TINY_M_GATHER_OFF = 3072U;
 constexpr uint32_t SK_TINY_M_DELTA_OFF = 1024U;
 constexpr uint32_t SK_GENERAL_MAX_COL_TILE = 64U;
 constexpr uint32_t SK_SMALL_MAX_M = 256U;
+constexpr uint32_t SK_WS_BANK_PAD_MASK = 255U;
+constexpr uint32_t SK_COALESCED_RED_MIN_M = 512U;
+constexpr uint32_t SK_COALESCED_RED_CHUNK = 64U;
+constexpr uint32_t SK_SLOT_ELEMS_F32 = 16384U;
 
 GEMV_INLINE uint32_t SafeModU32(uint32_t num, uint32_t den) { return (den == 0U) ? 0U : (num % den); }
 
@@ -53,6 +57,8 @@ GEMV_INLINE void TreeFoldRows(LocalTensor<float> buf, uint32_t count, uint32_t r
 template <typename TIn, typename TOut>
 class SplitKBase {
 protected:
+    static constexpr uint32_t kSlotElems = std::is_same<TIn, float>::value ? SK_SLOT_ELEMS_F32 : SK_SLOT_ELEMS;
+
     GEMV_INLINE SplitKBase() {}
 
     GEMV_INLINE bool InitSplitKState(GM_ADDR workspace, const GemvBatchedTilingData& tiling, TPipe* pipe)
@@ -65,6 +71,7 @@ protected:
             return false;
         }
         mAligned16_ = AlignUpU32(m_, BLK_F16_ELEMS);
+        wsRowStride_ = ((mAligned16_ & SK_WS_BANK_PAD_MASK) == 0U) ? (mAligned16_ + BLK_F16_ELEMS) : mAligned16_;
         betaZero_ = (tiling.flags & GEMV_BATCHED_FLAG_BETA_ZERO) != 0U;
         geom_.Init(tiling, true);
 
@@ -74,7 +81,7 @@ protected:
 
         wsGm_.SetGlobalBuffer(
             reinterpret_cast<__gm__ float*>(workspace),
-            static_cast<uint64_t>(tiling.batchCount) * kSplits_ * mAligned16_);
+            static_cast<uint64_t>(tiling.batchCount) * kSplits_ * wsRowStride_);
         ev_.InitPingPong(pipe);
         ev_.InitMte3S(pipe);
         return true;
@@ -84,14 +91,14 @@ protected:
         TPipe* pipe, uint32_t accElems, TBuf<TPosition::VECCALC>& bAIn, TBuf<TPosition::VECCALC>& bA32,
         TBuf<TPosition::VECCALC>& bAcc, TBuf<TPosition::VECCALC>& bXIn, TBuf<TPosition::VECCALC>& bX32)
     {
-        pipe->InitBuffer(bAIn, PING_PONG_SLOTS * SK_SLOT_ELEMS * sizeof(TIn));
+        pipe->InitBuffer(bAIn, PING_PONG_SLOTS * kSlotElems * sizeof(TIn));
         pipe->InitBuffer(bAcc, accElems * sizeof(float));
         pipe->InitBuffer(bXIn, SK_X_TILE * sizeof(TIn));
         aInAll_ = bAIn.Get<TIn>();
         accUb_ = bAcc.Get<float>();
         xInUb_ = bXIn.Get<TIn>();
         if constexpr (!std::is_same<TIn, float>::value) {
-            pipe->InitBuffer(bA32, SK_SLOT_ELEMS * sizeof(float));
+            pipe->InitBuffer(bA32, kSlotElems * sizeof(float));
             pipe->InitBuffer(bX32, SK_X_TILE * sizeof(float));
             a32Ub_ = bA32.Get<float>();
             x32Ub_ = bX32.Get<float>();
@@ -127,14 +134,7 @@ protected:
         ptrUb_ = bPtr.Get<uint64_t>();
     }
 
-    GEMV_INLINE void FinishSplitKInit(GM_ADDR aArray, GM_ADDR xArray, GM_ADDR yArray)
-    {
-        LoadBatchPtrs(aArray, xArray, yArray);
-        Duplicate(accUb_, 0.0F, static_cast<int32_t>(mAligned16_));
-        PipeBarrier<PIPE_V>();
-    }
-
-    GEMV_INLINE void LoadBatchPtrs(GM_ADDR aArray, GM_ADDR xArray, GM_ADDR yArray)
+    GEMV_INLINE void IssueBatchPtrLoads(GM_ADDR aArray, GM_ADDR xArray, GM_ADDR yArray)
     {
         GlobalTensor<uint64_t> aArrayGm;
         GlobalTensor<uint64_t> xArrayGm;
@@ -148,7 +148,12 @@ protected:
         DataCopyPad(ptrUb_[0], aArrayGm[b_], cpP, noPadP);
         DataCopyPad(ptrUb_[SK_PTR_X_SLOT], xArrayGm[b_], cpP, noPadP);
         DataCopyPad(ptrUb_[SK_PTR_Y_SLOT], yArrayGm[b_], cpP, noPadP);
-        SyncHard<HardEvent::MTE2_S>(ev_.mte2S);
+        SetFlag<HardEvent::MTE2_S>(ev_.mte2S);
+    }
+
+    GEMV_INLINE void WaitAndBindBatchPtrs()
+    {
+        WaitFlag<HardEvent::MTE2_S>(ev_.mte2S);
         const uint64_t aPtr = ptrUb_.GetValue(0);
         const uint64_t xPtr = ptrUb_.GetValue(SK_PTR_X_SLOT);
         const uint64_t yPtr = ptrUb_.GetValue(SK_PTR_Y_SLOT);
@@ -157,6 +162,21 @@ protected:
         aGm_.SetGlobalBuffer(reinterpret_cast<__gm__ TIn*>(aPtr), geom_.spanA);
         xGm_.SetGlobalBuffer(reinterpret_cast<__gm__ TIn*>(xPtr), geom_.spanX);
         yGm_.SetGlobalBuffer(reinterpret_cast<__gm__ TOut*>(yPtr), geom_.spanY);
+    }
+
+    GEMV_INLINE void FinishSplitKInit(GM_ADDR aArray, GM_ADDR xArray, GM_ADDR yArray)
+    {
+        IssueBatchPtrLoads(aArray, xArray, yArray);
+        // Overlap accUb zeroing with the cold-HBM pointer fetches.
+        Duplicate(accUb_, 0.0F, static_cast<int32_t>(mAligned16_));
+        PipeBarrier<PIPE_V>();
+        WaitAndBindBatchPtrs();
+    }
+
+    GEMV_INLINE void LoadBatchPtrs(GM_ADDR aArray, GM_ADDR xArray, GM_ADDR yArray)
+    {
+        IssueBatchPtrLoads(aArray, xArray, yArray);
+        WaitAndBindBatchPtrs();
     }
 
     GEMV_INLINE LocalTensor<float> LoadXTile(uint32_t xStart, uint32_t xCnt)
@@ -185,7 +205,7 @@ protected:
             WaitFlag<HardEvent::V_MTE2>(nxtVMte2);
         }
         CopyMatrixTile2D<TIn>(
-            aInAll_[nextSlot * SK_SLOT_ELEMS], aGm_, static_cast<uint64_t>(xStart + nextOff) * geom_.uLda, m_, nextCols,
+            aInAll_[nextSlot * kSlotElems], aGm_, static_cast<uint64_t>(xStart + nextOff) * geom_.uLda, m_, nextCols,
             geom_.uLda, rowStride);
         SetFlag<HardEvent::MTE2_V>(nxtMte2V);
     }
@@ -196,7 +216,7 @@ protected:
         const event_t curMte2V = (slot == 0U) ? ev_.mte2V0 : ev_.mte2V1;
         const event_t curVMte2 = (slot == 0U) ? ev_.vMte20 : ev_.vMte21;
         WaitFlag<HardEvent::MTE2_V>(curMte2V);
-        LocalTensor<TIn> aSlotIn = aInAll_[slot * SK_SLOT_ELEMS];
+        LocalTensor<TIn> aSlotIn = aInAll_[slot * kSlotElems];
         if constexpr (std::is_same<TIn, float>::value) {
             return aSlotIn.template ReinterpretCast<float>();
         } else {
@@ -222,13 +242,27 @@ protected:
     {
         constexpr uint32_t outAlign = AlignElems<TOut>();
         SyncHard<HardEvent::V_MTE3>(ev_.vMte30);
-        const uint64_t wsOff = static_cast<uint64_t>(b_ * kSplits_ + s_) * mAligned16_;
+        const uint64_t wsOff = static_cast<uint64_t>(b_ * kSplits_ + s_) * wsRowStride_;
         DataCopyParams cpWsOut{1U, static_cast<uint16_t>(mAligned16_ / BLK_F32_ELEMS), 0U, 0U};
         DataCopy(wsGm_[wsOff], accUb_, cpWsOut);
         SyncHard<HardEvent::MTE3_S>(ev_.mte3S);
 
         SyncAll();
 
+        if (geom_.incy64 == 1LL && m_ >= SK_COALESCED_RED_MIN_M) {
+            const uint32_t redCores = SafeDivU32(m_ + SK_COALESCED_RED_CHUNK - 1U, SK_COALESCED_RED_CHUNK);
+            if (redCores < kSplits_) {
+                if (s_ < redCores) {
+                    rBegin = s_ * SK_COALESCED_RED_CHUNK;
+                    const uint32_t rawREnd = rBegin + SK_COALESCED_RED_CHUNK;
+                    rEnd = (rawREnd < m_) ? rawREnd : m_;
+                } else {
+                    rBegin = 0U;
+                    rEnd = 0U;
+                }
+                return;
+            }
+        }
         const uint32_t mGroups = SafeDivU32(m_ + outAlign - 1U, outAlign);
         const uint32_t gStart = SplitRangeBound(s_, mGroups, kSplits_);
         const uint32_t gEnd = SplitRangeBound(s_ + 1U, mGroups, kSplits_);
@@ -246,6 +280,7 @@ protected:
     uint32_t m_;
     uint32_t n_;
     uint32_t mAligned16_;
+    uint32_t wsRowStride_;
     bool betaZero_;
 
     GlobalTensor<TIn> aGm_;
@@ -305,17 +340,224 @@ public:
         const uint32_t cBegin = SplitRangeBound(this->s_, this->n_, this->kSplits_);
         const uint32_t cEnd = SplitRangeBound(this->s_ + 1U, this->n_, this->kSplits_);
         if (cBegin < cEnd) {
-            if (this->m_ <= SK_TINY_M_MAX) {
-                ComputePhase1TinyM(cBegin, cEnd);
-            } else {
-                ComputePhase1General(cBegin, cEnd);
-            }
+            ComputePhase1General(cBegin, cEnd);
         }
         uint32_t rBegin = 0U;
         uint32_t rEnd = 0U;
         this->PublishPartialAndComputeReduceRange(rBegin, rEnd);
         if (rBegin < rEnd) {
             ReducePhase2(rBegin, rEnd);
+        }
+    }
+
+private:
+    GEMV_INLINE void ProcessGeneralXTile(
+        LocalTensor<float> x32, uint32_t xStart, uint32_t xCnt, uint32_t colTile, uint32_t rowsAligned)
+    {
+        const uint32_t rowsPad64 = AlignUpU32(this->m_, VEC_F32_ELEMS);
+        const bool padMul = (rowsPad64 <= rowsAligned);
+        const uint32_t full64 = padMul ? (rowsPad64 / VEC_F32_ELEMS) : (this->m_ / VEC_F32_ELEMS);
+        const uint32_t rem64 = padMul ? 0U : (this->m_ & VEC_F32_MASK);
+        const BinaryRepeatParams mulRowP(
+            1U, 1U, 0U, static_cast<uint8_t>(VEC_REPEAT_BLK_STRIDE), static_cast<uint8_t>(VEC_REPEAT_BLK_STRIDE), 0U);
+        uint32_t slot = 0U;
+        for (uint32_t cOff = 0U; cOff < xCnt; cOff += colTile) {
+            const uint32_t cCnt = (xCnt - cOff < colTile) ? (xCnt - cOff) : colTile;
+            const uint32_t nextOff = cOff + colTile;
+            const uint32_t nextSlot = 1U - slot;
+            this->PrefetchNextSlot(xStart, xCnt, cOff, colTile, nextSlot, rowsAligned);
+
+            const uint32_t xBlk = cOff & ~BLK_F32_MASK;
+            const uint32_t xOffInBlk = cOff & BLK_F32_MASK;
+            Brcb(
+                this->sumsUb_, x32[xBlk], static_cast<uint8_t>((xOffInBlk + cCnt + BLK_F32_MASK) / BLK_F32_ELEMS),
+                BrcbRepeatParams(1U, static_cast<uint16_t>(VEC_REPEAT_BLK_STRIDE)));
+            PipeBarrier<PIPE_V>();
+
+            LocalTensor<float> aCur = this->PrepareSlotF32(slot, cCnt, xCnt, nextOff, colTile, rowsAligned);
+            for (uint32_t c = 0U; c < cCnt; ++c) {
+                LocalTensor<float> colPtr = aCur[c * rowsAligned];
+                LocalTensor<float> xBrcb = this->sumsUb_[(xOffInBlk + c) * BLK_F32_ELEMS];
+                if (full64 > 0U) {
+                    Mul(colPtr, colPtr, xBrcb, static_cast<uint64_t>(VEC_F32_ELEMS), static_cast<uint8_t>(full64),
+                        mulRowP);
+                }
+                if (rem64 > 0U) {
+                    Mul(colPtr[full64 * VEC_F32_ELEMS], colPtr[full64 * VEC_F32_ELEMS], xBrcb,
+                        static_cast<uint64_t>(rem64), 1U, mulRowP);
+                }
+            }
+            PipeBarrier<PIPE_V>();
+            TreeFoldRows(aCur, cCnt, rowsAligned);
+            Add(this->accUb_, this->accUb_, aCur[0U], static_cast<int32_t>(this->m_));
+            PipeBarrier<PIPE_V>();
+            this->ReleaseFloatSlot(slot, xCnt, nextOff, colTile);
+            slot = nextSlot;
+        }
+    }
+
+    GEMV_INLINE void ComputePhase1General(uint32_t cBegin, uint32_t cEnd)
+    {
+        constexpr uint32_t aElems = AlignElems<TIn>();
+        const uint32_t rowsAligned = AlignUpU32(this->m_, aElems);
+        const uint32_t rawColCap = SafeDivU32(this->kSlotElems, rowsAligned);
+        const uint32_t colTile =
+            (rawColCap > 0U) ? ((rawColCap < SK_GENERAL_MAX_COL_TILE) ? rawColCap : SK_GENERAL_MAX_COL_TILE) : 1U;
+
+        for (uint32_t xStart = cBegin; xStart < cEnd; xStart += SK_X_TILE) {
+            const uint32_t xCnt = (cEnd - xStart < SK_X_TILE) ? (cEnd - xStart) : SK_X_TILE;
+            const uint32_t firstCols = (xCnt < colTile) ? xCnt : colTile;
+            LocalTensor<float> x32;
+            if (this->geom_.incx64 == 1LL) {
+                // Queue tiny unit-stride x ahead of A[0] so x completes first and A[1] queues back-to-back.
+                const uint64_t xOff = static_cast<uint64_t>(this->geom_.startOffX) + xStart;
+                DataCopyExtParams cpX{1U, static_cast<uint32_t>(xCnt * sizeof(TIn)), 0U, 0U, 0U};
+                DataCopyPadExtParams<TIn> noPadX{false, 0U, 0U, static_cast<TIn>(0.0F)};
+                DataCopyPad(this->xInUb_, this->xGm_[xOff], cpX, noPadX);
+                SetFlag<HardEvent::MTE2_V>(this->ev_.mte2V2);
+                CopyMatrixTile2D<TIn>(
+                    this->aInAll_[0], this->aGm_, static_cast<uint64_t>(xStart) * this->geom_.uLda, this->m_, firstCols,
+                    this->geom_.uLda, rowsAligned);
+                SetFlag<HardEvent::MTE2_V>(this->ev_.mte2V0);
+                WaitFlag<HardEvent::MTE2_V>(this->ev_.mte2V2);
+                if constexpr (std::is_same<TIn, float>::value) {
+                    x32 = this->xInUb_.template ReinterpretCast<float>();
+                } else {
+                    CastToF32<TIn>(this->x32Ub_, this->xInUb_, xCnt);
+                    x32 = this->x32Ub_;
+                }
+            } else {
+                CopyMatrixTile2D<TIn>(
+                    this->aInAll_[0], this->aGm_, static_cast<uint64_t>(xStart) * this->geom_.uLda, this->m_, firstCols,
+                    this->geom_.uLda, rowsAligned);
+                SetFlag<HardEvent::MTE2_V>(this->ev_.mte2V0);
+                x32 = this->LoadXTile(xStart, xCnt);
+            }
+            ProcessGeneralXTile(x32, xStart, xCnt, colTile, rowsAligned);
+            if (xStart + SK_X_TILE < cEnd) {
+                SyncHard<HardEvent::V_MTE2>(this->ev_.vMte22);
+            }
+        }
+    }
+
+    GEMV_INLINE void LoadWorkspaceChunkGeneral(
+        LocalTensor<float> dstBuf, uint64_t wsOff, uint32_t kCnt, uint32_t rStart, uint32_t rCnt, uint32_t rAligned8)
+    {
+        if (((this->wsRowStride_ - rAligned8) / BLK_F32_ELEMS) < MAX_DATACOPY_STRIDE_BLKS &&
+            (rStart % BLK_F32_ELEMS) == 0U) {
+            DataCopyParams cpIn{
+                static_cast<uint16_t>(kCnt), static_cast<uint16_t>(rAligned8 / BLK_F32_ELEMS),
+                static_cast<uint16_t>((this->wsRowStride_ - rAligned8) / BLK_F32_ELEMS), 0U};
+            DataCopy(dstBuf, this->wsGm_[wsOff], cpIn);
+        } else {
+            DataCopyExtParams cpIn{
+                static_cast<uint16_t>(kCnt), static_cast<uint32_t>(rCnt * sizeof(float)),
+                static_cast<uint32_t>((this->wsRowStride_ - rCnt) * sizeof(float)), 0U, 0U};
+            DataCopyPadExtParams<float> noPad{false, 0U, 0U, 0.0F};
+            DataCopyPad(dstBuf, this->wsGm_[wsOff], cpIn, noPad);
+        }
+    }
+
+    GEMV_INLINE void StoreReducedTileGeneral(LocalTensor<float> redDst, uint32_t rStart, uint32_t rCnt)
+    {
+        if constexpr (std::is_same<TOut, float>::value) {
+            if (this->betaZero_ && this->geom_.incy64 == 1LL) {
+                if (this->tiling_.alpha != 1.0F) {
+                    Muls(redDst, redDst, this->tiling_.alpha, static_cast<int32_t>(rCnt));
+                    PipeBarrier<PIPE_V>();
+                }
+                StoreVecUnit<TOut>(
+                    this->yGm_, this->geom_.startOffY, rStart, rCnt, redDst.template ReinterpretCast<TOut>(),
+                    this->ev_.vMte30, this->ev_.mte3V0);
+                return;
+            }
+        }
+        ScaleAddBetaAndCast<TOut>(
+            redDst, this->yGm_, this->geom_.startOffY, this->geom_.incy64, rStart, rCnt, this->tiling_.alpha,
+            this->tiling_.beta, this->betaZero_, this->yUb_, this->y32Ub_, this->winOut_, this->offUb_,
+            this->ev_.mte2V2, this->ev_.vMte22);
+        LocalTensor<TOut> storeSrc =
+            std::is_same<TOut, float>::value ? redDst.template ReinterpretCast<TOut>() : this->yUb_;
+        StoreVecFast<TOut>(
+            this->yGm_, this->geom_.startOffY, this->geom_.incy64, rStart, rCnt, storeSrc, this->winOut_, this->offUb_,
+            this->storeOffUb_, this->ev_.mte2V2, this->ev_.vMte22, this->ev_.vMte30, this->ev_.mte3V0);
+    }
+
+    GEMV_INLINE void ReduceTileGeneral(uint32_t rStart, uint32_t rCnt)
+    {
+        const uint32_t rAligned8 = AlignUpU32(rCnt, BLK_F32_ELEMS);
+        LocalTensor<float> wsBuf = this->aInAll_.template ReinterpretCast<float>();
+        constexpr uint32_t wsBufFloats =
+            (PING_PONG_SLOTS * SplitKBase<TIn, TOut>::kSlotElems * static_cast<uint32_t>(sizeof(TIn))) / F32_BYTES;
+        const uint32_t rawKBatch = SafeDivU32(wsBufFloats, rAligned8);
+        const uint32_t maxKBatch = (rawKBatch > 0U) ? rawKBatch : 1U;
+        const uint64_t baseBatchWs = static_cast<uint64_t>(this->b_ * this->kSplits_) * this->wsRowStride_ + rStart;
+        LocalTensor<float> redDst = this->accUb_;
+        if (this->kSplits_ <= maxKBatch) {
+            LoadWorkspaceChunkGeneral(wsBuf, baseBatchWs, this->kSplits_, rStart, rCnt, rAligned8);
+            SyncHard<HardEvent::MTE2_V>(this->ev_.mte2V2);
+            TreeFoldRows(wsBuf, this->kSplits_, rAligned8);
+            redDst = wsBuf;
+        } else {
+            Duplicate(this->accUb_, 0.0F, static_cast<int32_t>(rAligned8));
+            PipeBarrier<PIPE_V>();
+            for (uint32_t k0 = 0U; k0 < this->kSplits_; k0 += maxKBatch) {
+                const uint32_t kCnt = (this->kSplits_ - k0 < maxKBatch) ? (this->kSplits_ - k0) : maxKBatch;
+                LoadWorkspaceChunkGeneral(
+                    wsBuf, baseBatchWs + static_cast<uint64_t>(k0) * this->wsRowStride_, kCnt, rStart, rCnt, rAligned8);
+                SyncHard<HardEvent::MTE2_V>(this->ev_.mte2V2);
+                TreeFoldRows(wsBuf, kCnt, rAligned8);
+                Add(this->accUb_, this->accUb_, wsBuf[0U], static_cast<int32_t>(rCnt));
+                PipeBarrier<PIPE_V>();
+                if (k0 + maxKBatch < this->kSplits_) {
+                    SyncHard<HardEvent::V_MTE2>(this->ev_.vMte22);
+                }
+            }
+        }
+        StoreReducedTileGeneral(redDst, rStart, rCnt);
+    }
+
+    GEMV_INLINE void ReducePhase2(uint32_t rBegin, uint32_t rEnd)
+    {
+        const uint32_t maxRed = (rEnd - rBegin < SK_RED_TILE) ? (rEnd - rBegin) : SK_RED_TILE;
+        InitStoreMergeOffsets<TOut>(this->storeOffUb_, this->geom_.incy64, maxRed, this->ev_.vS, this->ev_.sV);
+        for (uint32_t rStart = rBegin; rStart < rEnd; rStart += SK_RED_TILE) {
+            const uint32_t rCnt = (rEnd - rStart < SK_RED_TILE) ? (rEnd - rStart) : SK_RED_TILE;
+            ReduceTileGeneral(rStart, rCnt);
+        }
+    }
+};
+
+// ============================================================================
+// Kernel 2B2: Dedicated Lean Split-K for Trans=N (32 < m <= 256, tiny I-cache)
+// ============================================================================
+template <typename TIn, typename TOut>
+class GemvBatchedNSplitKSmallKernel : private SplitKBase<TIn, TOut> {
+public:
+    GEMV_INLINE GemvBatchedNSplitKSmallKernel() {}
+
+    GEMV_INLINE void Process(
+        GM_ADDR aArray, GM_ADDR xArray, GM_ADDR yArray, GM_ADDR workspace, const GemvBatchedTilingData& tiling,
+        TPipe* pipe)
+    {
+        if (!this->InitSplitKState(workspace, tiling, pipe)) {
+            return;
+        }
+        INIT_SPLITK_TBUFS(pipe, SK_SMALL_MAX_M, SK_SMALL_MAX_M, aArray, xArray, yArray);
+        const uint32_t cBegin = SplitRangeBound(this->s_, this->n_, this->kSplits_);
+        const uint32_t cEnd = SplitRangeBound(this->s_ + 1U, this->n_, this->kSplits_);
+        if (cBegin < cEnd) {
+            if (this->m_ <= SK_TINY_M_MAX) {
+                ComputePhase1TinyM(cBegin, cEnd);
+            } else {
+                ComputePhase1Small(cBegin, cEnd);
+            }
+        }
+        uint32_t rBegin = 0U;
+        uint32_t rEnd = 0U;
+        this->PublishPartialAndComputeReduceRange(rBegin, rEnd);
+        if (rBegin < rEnd) {
+            ReducePhase2Small(rBegin, rEnd);
         }
     }
 
@@ -351,7 +593,7 @@ private:
 
     GEMV_INLINE void ComputePhase1TinyM(uint32_t cBegin, uint32_t cEnd)
     {
-        const uint32_t maxColsA = SafeDivU32(PING_PONG_SLOTS * SK_SLOT_ELEMS, this->m_);
+        const uint32_t maxColsA = SafeDivU32(PING_PONG_SLOTS * this->kSlotElems, this->m_);
         const uint32_t colChunk = (maxColsA < SK_X_TILE) ? maxColsA : SK_X_TILE;
         const uint32_t safeChunk = (colChunk < OFF_MAX_ELEMS) ? colChunk : OFF_MAX_ELEMS;
         if (safeChunk == 0U) {
@@ -377,142 +619,6 @@ private:
         }
     }
 
-    GEMV_INLINE void ProcessGeneralXTile(
-        LocalTensor<float> x32, uint32_t xStart, uint32_t xCnt, uint32_t colTile, uint32_t rowsAligned)
-    {
-        uint32_t slot = 0U;
-        const uint32_t firstCols = (xCnt < colTile) ? xCnt : colTile;
-        CopyMatrixTile2D<TIn>(
-            this->aInAll_[0], this->aGm_, static_cast<uint64_t>(xStart) * this->geom_.uLda, this->m_, firstCols,
-            this->geom_.uLda, rowsAligned);
-        SetFlag<HardEvent::MTE2_V>(this->ev_.mte2V0);
-
-        for (uint32_t cOff = 0U; cOff < xCnt; cOff += colTile) {
-            const uint32_t cCnt = (xCnt - cOff < colTile) ? (xCnt - cOff) : colTile;
-            const uint32_t nextOff = cOff + colTile;
-            const uint32_t nextSlot = 1U - slot;
-            this->PrefetchNextSlot(xStart, xCnt, cOff, colTile, nextSlot, rowsAligned);
-            LocalTensor<float> aCur = this->PrepareSlotF32(slot, cCnt, xCnt, nextOff, colTile, rowsAligned);
-            for (uint32_t c = 0U; c < cCnt; ++c) {
-                Axpy(this->accUb_, aCur[c * rowsAligned], x32.GetValue(cOff + c), static_cast<int32_t>(this->m_));
-                PipeBarrier<PIPE_V>();
-            }
-            this->ReleaseFloatSlot(slot, xCnt, nextOff, colTile);
-            slot = nextSlot;
-        }
-    }
-
-    GEMV_INLINE void ComputePhase1General(uint32_t cBegin, uint32_t cEnd)
-    {
-        constexpr uint32_t aElems = AlignElems<TIn>();
-        const uint32_t rowsAligned = AlignUpU32(this->m_, aElems);
-        const uint32_t rawColCap = SafeDivU32(SK_SLOT_ELEMS, rowsAligned);
-        const uint32_t colTile =
-            (rawColCap > 0U) ? ((rawColCap < SK_GENERAL_MAX_COL_TILE) ? rawColCap : SK_GENERAL_MAX_COL_TILE) : 1U;
-
-        for (uint32_t xStart = cBegin; xStart < cEnd; xStart += SK_X_TILE) {
-            const uint32_t xCnt = (cEnd - xStart < SK_X_TILE) ? (cEnd - xStart) : SK_X_TILE;
-            LocalTensor<float> x32 = this->LoadXTile(xStart, xCnt);
-            SyncHard<HardEvent::MTE2_S>(this->ev_.mte2S);
-            SyncHard<HardEvent::V_S>(this->ev_.vS);
-            ProcessGeneralXTile(x32, xStart, xCnt, colTile, rowsAligned);
-            SyncHard<HardEvent::S_MTE2>(this->ev_.sMte2);
-            SyncHard<HardEvent::S_V>(this->ev_.sV);
-            SyncHard<HardEvent::V_MTE2>(this->ev_.vMte22);
-        }
-    }
-
-    GEMV_INLINE void LoadWorkspaceChunkGeneral(
-        uint64_t wsOff, uint32_t kCnt, uint32_t rStart, uint32_t rCnt, uint32_t rAligned8)
-    {
-        if (((this->mAligned16_ - rAligned8) / BLK_F32_ELEMS) < MAX_DATACOPY_STRIDE_BLKS &&
-            (rStart % BLK_F32_ELEMS) == 0U) {
-            DataCopyParams cpIn{
-                static_cast<uint16_t>(kCnt), static_cast<uint16_t>(rAligned8 / BLK_F32_ELEMS),
-                static_cast<uint16_t>((this->mAligned16_ - rAligned8) / BLK_F32_ELEMS), 0U};
-            DataCopy(this->sumsUb_, this->wsGm_[wsOff], cpIn);
-        } else {
-            DataCopyExtParams cpIn{
-                static_cast<uint16_t>(kCnt), static_cast<uint32_t>(rCnt * sizeof(float)),
-                static_cast<uint32_t>((this->mAligned16_ - rCnt) * sizeof(float)), 0U, 0U};
-            DataCopyPadExtParams<float> noPad{false, 0U, 0U, 0.0F};
-            DataCopyPad(this->sumsUb_, this->wsGm_[wsOff], cpIn, noPad);
-        }
-    }
-
-    GEMV_INLINE void ReduceTileGeneral(uint32_t rStart, uint32_t rCnt)
-    {
-        const uint32_t rAligned8 = AlignUpU32(rCnt, BLK_F32_ELEMS);
-        Duplicate(this->accUb_, 0.0F, static_cast<int32_t>(rAligned8));
-        PipeBarrier<PIPE_V>();
-
-        const uint32_t rawKBatch = SafeDivU32(REDUCE_SUMS_BUF_ELEMS, rAligned8);
-        const uint32_t maxKBatch = (rawKBatch > 0U) ? rawKBatch : 1U;
-        const uint64_t baseBatchWs = static_cast<uint64_t>(this->b_ * this->kSplits_) * this->mAligned16_ + rStart;
-        for (uint32_t k0 = 0U; k0 < this->kSplits_; k0 += maxKBatch) {
-            const uint32_t kCnt = (this->kSplits_ - k0 < maxKBatch) ? (this->kSplits_ - k0) : maxKBatch;
-            LoadWorkspaceChunkGeneral(
-                baseBatchWs + static_cast<uint64_t>(k0) * this->mAligned16_, kCnt, rStart, rCnt, rAligned8);
-            SyncHard<HardEvent::MTE2_V>(this->ev_.mte2V2);
-            for (uint32_t j = 0U; j < kCnt; ++j) {
-                Add(this->accUb_, this->accUb_, this->sumsUb_[j * rAligned8], static_cast<int32_t>(rCnt));
-                PipeBarrier<PIPE_V>();
-            }
-            SyncHard<HardEvent::V_MTE2>(this->ev_.vMte22);
-        }
-
-        ScaleAddBetaAndCast<TOut>(
-            this->accUb_, this->yGm_, this->geom_.startOffY, this->geom_.incy64, rStart, rCnt, this->tiling_.alpha,
-            this->tiling_.beta, this->betaZero_, this->yUb_, this->y32Ub_, this->winOut_, this->offUb_,
-            this->ev_.mte2V2, this->ev_.vMte22);
-        LocalTensor<TOut> storeSrc =
-            std::is_same<TOut, float>::value ? this->accUb_.template ReinterpretCast<TOut>() : this->yUb_;
-        StoreVecFast<TOut>(
-            this->yGm_, this->geom_.startOffY, this->geom_.incy64, rStart, rCnt, storeSrc, this->winOut_, this->offUb_,
-            this->storeOffUb_, this->ev_.mte2V2, this->ev_.vMte22, this->ev_.vMte30, this->ev_.mte3V0);
-    }
-
-    GEMV_INLINE void ReducePhase2(uint32_t rBegin, uint32_t rEnd)
-    {
-        const uint32_t maxRed = (rEnd - rBegin < SK_RED_TILE) ? (rEnd - rBegin) : SK_RED_TILE;
-        InitStoreMergeOffsets<TOut>(this->storeOffUb_, this->geom_.incy64, maxRed, this->ev_.vS, this->ev_.sV);
-        for (uint32_t rStart = rBegin; rStart < rEnd; rStart += SK_RED_TILE) {
-            const uint32_t rCnt = (rEnd - rStart < SK_RED_TILE) ? (rEnd - rStart) : SK_RED_TILE;
-            ReduceTileGeneral(rStart, rCnt);
-        }
-    }
-};
-
-// ============================================================================
-// Kernel 2B2: Dedicated Lean Split-K for Trans=N (32 < m <= 256, tiny I-cache)
-// ============================================================================
-template <typename TIn, typename TOut>
-class GemvBatchedNSplitKSmallKernel : private SplitKBase<TIn, TOut> {
-public:
-    GEMV_INLINE GemvBatchedNSplitKSmallKernel() {}
-
-    GEMV_INLINE void Process(
-        GM_ADDR aArray, GM_ADDR xArray, GM_ADDR yArray, GM_ADDR workspace, const GemvBatchedTilingData& tiling,
-        TPipe* pipe)
-    {
-        if (!this->InitSplitKState(workspace, tiling, pipe)) {
-            return;
-        }
-        INIT_SPLITK_TBUFS(pipe, SK_SMALL_MAX_M, SK_SMALL_MAX_M, aArray, xArray, yArray);
-        const uint32_t cBegin = SplitRangeBound(this->s_, this->n_, this->kSplits_);
-        const uint32_t cEnd = SplitRangeBound(this->s_ + 1U, this->n_, this->kSplits_);
-        if (cBegin < cEnd) {
-            ComputePhase1Small(cBegin, cEnd);
-        }
-        uint32_t rBegin = 0U;
-        uint32_t rEnd = 0U;
-        this->PublishPartialAndComputeReduceRange(rBegin, rEnd);
-        if (rBegin < rEnd) {
-            ReducePhase2Small(rBegin, rEnd);
-        }
-    }
-
-private:
     GEMV_INLINE void ProcessSmallXTile(
         LocalTensor<float> x32, uint32_t xStart, uint32_t xCnt, uint32_t colTile, uint32_t rowsStride)
     {
@@ -557,7 +663,7 @@ private:
     GEMV_INLINE void ComputePhase1Small(uint32_t cBegin, uint32_t cEnd)
     {
         const uint32_t rowsStride = AlignUpU32(this->m_, VEC_F32_ELEMS);
-        const uint32_t rawColCap = SafeDivU32(SK_SLOT_ELEMS, rowsStride);
+        const uint32_t rawColCap = SafeDivU32(this->kSlotElems, rowsStride);
         const uint32_t colCap = (rawColCap < MAX_COL_TILE_REPEAT_ALIGNED) ?
                                     ((rawColCap >= BLK_F32_ELEMS) ? (rawColCap & ~BLK_F32_MASK) : rawColCap) :
                                     MAX_COL_TILE_REPEAT_ALIGNED;
@@ -673,13 +779,13 @@ private:
 
         const uint32_t rawKBatch = SafeDivU32(REDUCE_SUMS_BUF_ELEMS, rAligned8);
         const uint32_t maxKBatch = (rawKBatch > 0U) ? rawKBatch : 1U;
-        const uint64_t baseBatchWs = static_cast<uint64_t>(this->b_ * this->kSplits_) * this->mAligned16_ + rBegin;
+        const uint64_t baseBatchWs = static_cast<uint64_t>(this->b_ * this->kSplits_) * this->wsRowStride_ + rBegin;
         for (uint32_t k0 = 0U; k0 < this->kSplits_; k0 += maxKBatch) {
             const uint32_t kCnt = (this->kSplits_ - k0 < maxKBatch) ? (this->kSplits_ - k0) : maxKBatch;
             DataCopyParams cpIn{
                 static_cast<uint16_t>(kCnt), static_cast<uint16_t>(rAligned8 / BLK_F32_ELEMS),
-                static_cast<uint16_t>((this->mAligned16_ - rAligned8) / BLK_F32_ELEMS), 0U};
-            DataCopy(this->sumsUb_, this->wsGm_[baseBatchWs + static_cast<uint64_t>(k0) * this->mAligned16_], cpIn);
+                static_cast<uint16_t>((this->wsRowStride_ - rAligned8) / BLK_F32_ELEMS), 0U};
+            DataCopy(this->sumsUb_, this->wsGm_[baseBatchWs + static_cast<uint64_t>(k0) * this->wsRowStride_], cpIn);
             SyncHard<HardEvent::MTE2_V>(this->ev_.mte2V2);
             TreeFoldRows(this->sumsUb_, kCnt, rAligned8);
             Add(this->accUb_, this->accUb_, this->sumsUb_[0U], static_cast<int32_t>(rCnt));
@@ -690,7 +796,543 @@ private:
     }
 };
 
+// ============================================================================
+// Kernel 2B1: Zero-TPipe 1D-Aligned 8-Phase Raw CCE Split-K for Odd Tight FP32
+// - Loads A exclusively via 32B-aligned 1D copy_gm_to_ubuf (bypasses slower align_b32 pad engine)
+// - Accumulates directly into 8 phase-aligned UB accumulators via vaxpy (zero inner-loop vgather)
+// - Single end-of-Phase-1 vgather unshift + hardware FFTS CrossCoreSetFlag/CrossCoreWaitFlag
+// ============================================================================
+class GemvBatchedNSplitKRaw1DF32Kernel {
+public:
+    GEMV_INLINE static void Process(
+        GM_ADDR aArray, GM_ADDR xArray, GM_ADDR yArray, GM_ADDR workspace, const GemvBatchedTilingData& tiling)
+    {
+        if ASCEND_IS_AIV {
+            const uint32_t s = static_cast<uint32_t>(get_block_idx());
+            const uint32_t kSplits = tiling.tilesPerBatch;
+            const uint32_t m = tiling.m;
+            const uint32_t n = tiling.n;
+            if (s >= kSplits || kSplits < PAIR_FACTOR || m == 0U || m > kMax1DM || n == 0U) {
+                return;
+            }
+
+            uint64_t aPtr = 0ULL;
+            uint64_t xPtr = 0ULL;
+            uint64_t yPtr = 0ULL;
+            LoadBatchPtrsAndInitOff64(aArray, xArray, yArray, aPtr, xPtr, yPtr);
+
+            const bool accZeroed = RunPhase1Accumulate(s, kSplits, m, n, aPtr, xPtr);
+            FinalizePhase1AndSync(s, m, workspace, accZeroed);
+
+            uint32_t rBegin = 0U;
+            uint32_t rEnd = 0U;
+            ComputeReduceRowRange(s, m, kSplits, rBegin, rEnd);
+            if (rBegin >= rEnd) {
+                return;
+            }
+
+            const uint32_t wsRowStride = ComputeWsRowStride(m);
+            RunPhase2ReduceAndStore(
+                yPtr, reinterpret_cast<__gm__ float*>(workspace), kSplits, wsRowStride, rBegin, rEnd - rBegin,
+                tiling.alpha);
+        }
+    }
+
+private:
+    static constexpr uint32_t kMax1DM = 2048U;
+    static constexpr uint32_t kPhaseStride = 2056U;
+    static constexpr uintptr_t kPhaseStrideBytes = static_cast<uintptr_t>(kPhaseStride) * F32_BYTES;
+    static constexpr uint32_t kRingSlots = 3U;
+    static constexpr uint32_t kPreQueue = kRingSlots - 1U;
+    static constexpr uint32_t kXTile = 1024U;
+    static constexpr uint32_t kMaxColTile = 20U;
+    static constexpr uint32_t kAlignPadFloats = 16U;
+    static constexpr uint32_t kEvenPeriod4 = 4U;
+    static constexpr uint32_t kPtrBytes = static_cast<uint32_t>(sizeof(uint64_t));
+    static constexpr uint32_t kPtrRegionBytes = 256U;
+    static constexpr uint32_t kRingSlotFloats = 10432U;
+    static constexpr uintptr_t kRingSlotBytes = static_cast<uintptr_t>(kRingSlotFloats) * F32_BYTES;
+    static constexpr uintptr_t kUbAccP = 0U;
+    static constexpr uintptr_t kUbX = kUbAccP + static_cast<uintptr_t>(BLK_F32_ELEMS) * kPhaseStrideBytes;
+    static constexpr uintptr_t kUbPtrs = kUbX + static_cast<uintptr_t>(kXTile) * F32_BYTES;
+    static constexpr uintptr_t kUbOff64 = kUbPtrs + kPtrRegionBytes;
+    static constexpr uintptr_t kUbRing = kUbOff64 + static_cast<uintptr_t>(VEC_F32_ELEMS) * F32_BYTES;
+    static constexpr uint16_t kSplitKFftsFlag = 4U;
+    static constexpr uint8_t kVecRepBlks = static_cast<uint8_t>(VEC_REPEAT_BLK_STRIDE);
+    static constexpr uint64_t kMaskAll = 0xFFFFFFFFFFFFFFFFULL;
+
+    struct AccZeroPlan {
+        uint32_t fullReps;
+        uint32_t rem;
+        uint32_t tailOff;
+        uint64_t remMask;
+    };
+
+    template <typename T>
+    GEMV_INLINE static __ubuf__ T* UbPtr(uintptr_t byteOff)
+    {
+        return reinterpret_cast<__ubuf__ T*>(byteOff);
+    }
+
+    GEMV_INLINE static uint32_t ComputeWsRowStride(uint32_t m)
+    {
+        const uint32_t mAligned16 = AlignUpU32(m, BLK_F16_ELEMS);
+        return ((mAligned16 & SK_WS_BANK_PAD_MASK) == 0U) ? (mAligned16 + BLK_F16_ELEMS) : mAligned16;
+    }
+
+    GEMV_INLINE static AccZeroPlan BuildAccZeroPlan(uint32_t m)
+    {
+        const uint32_t accElems = m + BLK_F32_MASK;
+        const uint32_t fullReps = accElems / VEC_F32_ELEMS;
+        const uint32_t rem = accElems & VEC_F32_MASK;
+        const uint64_t remMask = (rem > 0U) ? ((1ULL << rem) - 1ULL) : 0ULL;
+        return AccZeroPlan{fullReps, rem, fullReps * VEC_F32_ELEMS, remMask};
+    }
+
+    GEMV_INLINE static void LoadBatchPtrsAndInitOff64(
+        GM_ADDR aArray, GM_ADDR xArray, GM_ADDR yArray, uint64_t& aPtr, uint64_t& xPtr, uint64_t& yPtr)
+    {
+        if ASCEND_IS_AIV {
+            copy_gm_to_ubuf_align_b32(UbPtr<void>(kUbPtrs), aArray, 0, 1, kPtrBytes, 0, 0, 0, 0);
+            copy_gm_to_ubuf_align_b32(UbPtr<void>(kUbPtrs + ALIGN_BYTES), xArray, 0, 1, kPtrBytes, 0, 0, 0, 0);
+            copy_gm_to_ubuf_align_b32(
+                UbPtr<void>(kUbPtrs + PAIR_FACTOR * ALIGN_BYTES), yArray, 0, 1, kPtrBytes, 0, 0, 0, 0);
+            set_flag(PIPE_MTE2, PIPE_S, EVENT_ID7);
+
+            // Build tiny 64-entry linear gather table (256 B) while pointers arrive (0.15 us, hidden).
+            __ubuf__ uint32_t* off64 = UbPtr<uint32_t>(kUbOff64);
+#pragma clang loop unroll(disable)
+            for (uint32_t i = 0U; i < VEC_F32_ELEMS; ++i) {
+                off64[i] = i * F32_BYTES;
+            }
+            set_flag(PIPE_S, PIPE_V, EVENT_ID7);
+
+            wait_flag(PIPE_MTE2, PIPE_S, EVENT_ID7);
+            aPtr = *UbPtr<uint64_t>(kUbPtrs);
+            xPtr = *UbPtr<uint64_t>(kUbPtrs + ALIGN_BYTES);
+            yPtr = *UbPtr<uint64_t>(kUbPtrs + PAIR_FACTOR * ALIGN_BYTES);
+        }
+    }
+
+    GEMV_INLINE static void ZeroAccumulatorsBounded(const AccZeroPlan& plan, uint32_t phaseCount)
+    {
+        if ASCEND_IS_AIV {
+            // Keep writes strictly within kPhaseStride (2056 floats) so p=7 never overlaps kUbX.
+            set_mask_norm();
+            if (plan.fullReps > 0U) {
+                set_vector_mask(0ULL, kMaskAll);
+#pragma clang loop unroll(disable)
+                for (uint32_t p = 0U; p < phaseCount; ++p) {
+                    vector_dup(
+                        UbPtr<float>(kUbAccP + p * kPhaseStrideBytes), 0.0F, static_cast<uint8_t>(plan.fullReps), 1, 1,
+                        kVecRepBlks, 0);
+                }
+            }
+            if (plan.rem > 0U) {
+                set_vector_mask(0ULL, plan.remMask);
+#pragma clang loop unroll(disable)
+                for (uint32_t p = 0U; p < phaseCount; ++p) {
+                    vector_dup(
+                        UbPtr<float>(kUbAccP + p * kPhaseStrideBytes) + plan.tailOff, 0.0F, 1, 1, 1, kVecRepBlks, 0);
+                }
+            }
+            pipe_barrier(PIPE_V);
+            wait_flag(PIPE_S, PIPE_V, EVENT_ID7);
+        }
+    }
+
+    GEMV_INLINE static void RunRingTiles(
+        uint64_t aPtr, bool aPtrAln32, uint32_t xStart, uint32_t xCnt, uint32_t nTiles, uint32_t colTile, uint32_t m,
+        uint32_t n, uint32_t phasePeriod, const event_t (&mEv)[kRingSlots], uint32_t (&slotMis)[kRingSlots],
+        bool (&slotPad)[kRingSlots])
+    {
+        if ASCEND_IS_AIV {
+            __ubuf__ float* xUb = UbPtr<float>(kUbX);
+            uint32_t sl = 0U;
+#pragma clang loop unroll(disable)
+            for (uint32_t ti = 0U; ti < nTiles; ++ti) {
+                if (ti + kPreQueue < nTiles) {
+                    const uint32_t preTi = ti + kPreQueue;
+                    const uint32_t slPre =
+                        (sl + kPreQueue >= kRingSlots) ? (sl + kPreQueue - kRingSlots) : (sl + kPreQueue);
+                    if (ti >= 1U) {
+                        wait_flag(PIPE_V, PIPE_MTE2, mEv[slPre]);
+                    }
+                    const uint32_t preOff = preTi * colTile;
+                    const uint32_t preCols = (xCnt - preOff < colTile) ? (xCnt - preOff) : colTile;
+                    IssueATile1D(
+                        slPre, aPtr, aPtrAln32, xStart + preOff, preCols, m, n, slotMis[slPre], slotPad[slPre]);
+                    set_flag(PIPE_MTE2, PIPE_V, mEv[slPre]);
+                }
+
+                const uint32_t cOff = ti * colTile;
+                const uint32_t cCnt = (xCnt - cOff < colTile) ? (xCnt - cOff) : colTile;
+                wait_flag(PIPE_MTE2, PIPE_V, mEv[sl]);
+                __ubuf__ float* aSlot = UbPtr<float>(kUbRing + static_cast<uintptr_t>(sl) * kRingSlotBytes);
+                AccumulateTile1D(aSlot, xUb + cOff, cCnt, m, slotMis[sl], slotPad[sl], phasePeriod);
+                if (ti + kRingSlots < nTiles) {
+                    set_flag(PIPE_V, PIPE_MTE2, mEv[sl]);
+                }
+                sl = (sl + 1U == kRingSlots) ? 0U : (sl + 1U);
+            }
+        }
+    }
+
+    GEMV_INLINE static bool RunPhase1Accumulate(
+        uint32_t s, uint32_t kSplits, uint32_t m, uint32_t n, uint64_t aPtr, uint64_t xPtr)
+    {
+        bool accZeroed = false;
+        if ASCEND_IS_AIV {
+            const uint32_t cBegin = SplitRangeBound(s, n, kSplits);
+            const uint32_t cEnd = SplitRangeBound(s + 1U, n, kSplits);
+            if (cBegin >= cEnd) {
+                return false;
+            }
+            const bool aPtrAln32 = ((aPtr & ALIGN_MASK_U64) == 0ULL);
+            const uint32_t rawColCap = SafeDivU32(kRingSlotFloats - kAlignPadFloats, m);
+            const uint32_t colTile = (rawColCap > 0U) ? ((rawColCap < kMaxColTile) ? rawColCap : kMaxColTile) : 1U;
+            const uint32_t phasePeriod =
+                ((m & 1U) != 0U) ? BLK_F32_ELEMS : (((m & PAIR_FACTOR) != 0U) ? kEvenPeriod4 : PAIR_FACTOR);
+            const AccZeroPlan zeroPlan = BuildAccZeroPlan(m);
+            const event_t mEv[kRingSlots] = {EVENT_ID0, EVENT_ID1, EVENT_ID2};
+            uint32_t slotMis[kRingSlots] = {0U, 0U, 0U};
+            bool slotPad[kRingSlots] = {false, false, false};
+
+#pragma clang loop unroll(disable)
+            for (uint32_t xStart = cBegin; xStart < cEnd; xStart += kXTile) {
+                const uint32_t xCnt = (cEnd - xStart < kXTile) ? (cEnd - xStart) : kXTile;
+                const uint32_t nTiles = (xCnt + colTile - 1U) / colTile;
+
+                copy_gm_to_ubuf_align_b32(
+                    UbPtr<void>(kUbX), reinterpret_cast<__gm__ void*>(xPtr + static_cast<uint64_t>(xStart) * F32_BYTES),
+                    0, 1, xCnt * F32_BYTES, 0, 0, 0, 0);
+                set_flag(PIPE_MTE2, PIPE_S, EVENT_ID6);
+
+#pragma clang loop unroll(disable)
+                for (uint32_t p = 0U; p < kPreQueue && p < nTiles; ++p) {
+                    const uint32_t pOff = p * colTile;
+                    const uint32_t pCols = (xCnt - pOff < colTile) ? (xCnt - pOff) : colTile;
+                    IssueATile1D(p, aPtr, aPtrAln32, xStart + pOff, pCols, m, n, slotMis[p], slotPad[p]);
+                    set_flag(PIPE_MTE2, PIPE_V, mEv[p]);
+                }
+                if (!accZeroed) {
+                    // Zero all 8 phase accumulators on PIPE_V while initial A/X DMA is in flight.
+                    ZeroAccumulatorsBounded(zeroPlan, BLK_F32_ELEMS);
+                    accZeroed = true;
+                }
+                wait_flag(PIPE_MTE2, PIPE_S, EVENT_ID6);
+                RunRingTiles(aPtr, aPtrAln32, xStart, xCnt, nTiles, colTile, m, n, phasePeriod, mEv, slotMis, slotPad);
+
+                if (xStart + kXTile < cEnd) {
+                    set_flag(PIPE_V, PIPE_MTE2, EVENT_ID6);
+                    wait_flag(PIPE_V, PIPE_MTE2, EVENT_ID6);
+                    set_flag(PIPE_S, PIPE_MTE2, EVENT_ID6);
+                    wait_flag(PIPE_S, PIPE_MTE2, EVENT_ID6);
+                }
+            }
+        }
+        return accZeroed;
+    }
+
+    GEMV_INLINE static void UnshiftAndMergePhase(
+        __ubuf__ float* acc0, __ubuf__ float* tmp, __ubuf__ uint32_t* offFullU, uint32_t phase, uint32_t full64,
+        uint32_t rem64, uint32_t last64, uint64_t remMask)
+    {
+        if ASCEND_IS_AIV {
+            const uint32_t srcBase = static_cast<uint32_t>(kUbAccP + phase * kPhaseStrideBytes + phase * F32_BYTES);
+            if (full64 > 0U) {
+                set_vector_mask(0ULL, kMaskAll);
+                vgather(
+                    reinterpret_cast<__ubuf__ uint32_t*>(tmp), offFullU, srcBase, kVecRepBlks,
+                    static_cast<uint8_t>(full64));
+            }
+            if (rem64 > 0U) {
+                set_vector_mask(0ULL, remMask);
+                vgather(reinterpret_cast<__ubuf__ uint32_t*>(tmp + last64), offFullU + last64, srcBase, kVecRepBlks, 1);
+            }
+            pipe_barrier(PIPE_V);
+            if (full64 > 0U) {
+                set_vector_mask(0ULL, kMaskAll);
+                vadd(acc0, acc0, tmp, static_cast<uint8_t>(full64), 1, 1, 1, kVecRepBlks, kVecRepBlks, kVecRepBlks);
+            }
+            if (rem64 > 0U) {
+                set_vector_mask(0ULL, remMask);
+                vadd(acc0 + last64, acc0 + last64, tmp + last64, 1, 1, 1, 1, kVecRepBlks, kVecRepBlks, kVecRepBlks);
+            }
+            pipe_barrier(PIPE_V);
+        }
+    }
+
+    GEMV_INLINE static void FinalizePhase1AndSync(uint32_t s, uint32_t m, GM_ADDR workspace, bool accZeroed)
+    {
+        if ASCEND_IS_AIV {
+            __ubuf__ float* acc0 = UbPtr<float>(kUbAccP);
+            if (!accZeroed) {
+                ZeroAccumulatorsBounded(BuildAccZeroPlan(m), 1U);
+            } else {
+                // Expand off64 -> off2048 inside kUbRing (+8 KB) in 5 vector vadds (~20 ns),
+                // then unshift each accP[1..7] in one 32-repeat vgather.
+                __ubuf__ float* tmp = UbPtr<float>(kUbRing);
+                __ubuf__ int32_t* offFull = UbPtr<int32_t>(kUbRing + static_cast<uintptr_t>(kMax1DM) * F32_BYTES);
+                __ubuf__ uint32_t* offFullU = reinterpret_cast<__ubuf__ uint32_t*>(offFull);
+                const uint32_t full64 = m / VEC_F32_ELEMS;
+                const uint32_t rem64 = m & VEC_F32_MASK;
+                const uint32_t last64 = full64 * VEC_F32_ELEMS;
+                const uint64_t remMask = (rem64 > 0U) ? ((1ULL << rem64) - 1ULL) : 0ULL;
+
+                set_vector_mask(0ULL, kMaskAll);
+                int32_t zOff = 0;
+                vadds(
+                    offFull, reinterpret_cast<__ubuf__ int32_t*>(UbPtr<uint32_t>(kUbOff64)), zOff, 1, 1, 1, kVecRepBlks,
+                    kVecRepBlks);
+                pipe_barrier(PIPE_V);
+#pragma clang loop unroll(disable)
+                for (uint32_t built = VEC_F32_ELEMS; built < m; built <<= 1U) {
+                    int32_t stepBytes = static_cast<int32_t>(built * F32_BYTES);
+                    vadds(
+                        offFull + built, offFull, stepBytes, static_cast<uint8_t>(built / VEC_F32_ELEMS), 1, 1,
+                        kVecRepBlks, kVecRepBlks);
+                    pipe_barrier(PIPE_V);
+                }
+#pragma clang loop unroll(disable)
+                for (uint32_t p = 1U; p < BLK_F32_ELEMS; ++p) {
+                    UnshiftAndMergePhase(acc0, tmp, offFullU, p, full64, rem64, last64, remMask);
+                }
+            }
+
+            const uint32_t mAligned16 = AlignUpU32(m, BLK_F16_ELEMS);
+            const uint32_t wsRowStride = ComputeWsRowStride(m);
+            __gm__ float* wsGm = reinterpret_cast<__gm__ float*>(workspace);
+
+            set_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+            wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+            copy_ubuf_to_gm(
+                wsGm + static_cast<uint64_t>(s) * wsRowStride, acc0, 0, 1,
+                static_cast<uint16_t>(mAligned16 / BLK_F32_ELEMS), 0, 0);
+            CrossCoreSetFlag<0, PIPE_MTE3>(kSplitKFftsFlag);
+            CrossCoreWaitFlag<0>(kSplitKFftsFlag);
+        }
+    }
+
+    GEMV_INLINE static void ComputeReduceRowRange(
+        uint32_t s, uint32_t m, uint32_t kSplits, uint32_t& rBegin, uint32_t& rEnd)
+    {
+        rBegin = 0U;
+        rEnd = 0U;
+        const uint32_t redCores = SafeDivU32(m + SK_COALESCED_RED_CHUNK - 1U, SK_COALESCED_RED_CHUNK);
+        if (m >= SK_COALESCED_RED_MIN_M && redCores < kSplits) {
+            if (s < redCores) {
+                rBegin = s * SK_COALESCED_RED_CHUNK;
+                const uint32_t rawEnd = rBegin + SK_COALESCED_RED_CHUNK;
+                rEnd = (rawEnd < m) ? rawEnd : m;
+            }
+            return;
+        }
+        const uint32_t mGroups = SafeDivU32(m + BLK_F32_MASK, BLK_F32_ELEMS);
+        rBegin = SplitRangeBound(s, mGroups, kSplits) * BLK_F32_ELEMS;
+        const uint32_t rawEnd = SplitRangeBound(s + 1U, mGroups, kSplits) * BLK_F32_ELEMS;
+        rEnd = (rawEnd < m) ? rawEnd : m;
+    }
+
+    GEMV_INLINE static void TreeReduceWsRows(__ubuf__ float* wsBuf, uint32_t kSplits, uint32_t rAln64)
+    {
+        if ASCEND_IS_AIV {
+            set_vector_mask(0ULL, kMaskAll);
+            const uint32_t repsPerRow = rAln64 / VEC_F32_ELEMS;
+            uint32_t active = kSplits;
+#pragma clang loop unroll(disable)
+            for (; active > 1U;) {
+                const uint32_t half = (active + 1U) >> 1U;
+                const uint32_t fold = active - half;
+                uint32_t remReps = fold * repsPerRow;
+                uint32_t off = 0U;
+                while (remReps > 0U) {
+                    const uint32_t step = (remReps < MAX_VEC_REPEAT) ? remReps : MAX_VEC_REPEAT;
+                    vadd(
+                        wsBuf + off, wsBuf + off, wsBuf + half * rAln64 + off, static_cast<uint8_t>(step), 1, 1, 1,
+                        kVecRepBlks, kVecRepBlks, kVecRepBlks);
+                    off += step * VEC_F32_ELEMS;
+                    remReps -= step;
+                }
+                pipe_barrier(PIPE_V);
+                active = half;
+            }
+        }
+    }
+
+    GEMV_INLINE static void RunPhase2ReduceAndStore(
+        uint64_t yPtr, __gm__ float* wsGm, uint32_t kSplits, uint32_t wsRowStride, uint32_t rBegin, uint32_t rCnt,
+        float alpha)
+    {
+        if ASCEND_IS_AIV {
+            const uint32_t rAln8 = AlignUpU32(rCnt, BLK_F32_ELEMS);
+            const uint32_t rAln64 = AlignUpU32(rCnt, VEC_F32_ELEMS);
+            const uint16_t rBurstBlks = static_cast<uint16_t>(rAln8 / BLK_F32_ELEMS);
+            const uint16_t wsSrcGapBlks = static_cast<uint16_t>((wsRowStride - rAln8) / BLK_F32_ELEMS);
+            const uint16_t wsDstGapBlks = static_cast<uint16_t>((rAln64 - rAln8) / BLK_F32_ELEMS);
+            __ubuf__ float* wsBuf = UbPtr<float>(kUbRing);
+
+            set_flag(PIPE_V, PIPE_MTE2, EVENT_ID5);
+            wait_flag(PIPE_V, PIPE_MTE2, EVENT_ID5);
+            copy_gm_to_ubuf(
+                wsBuf, wsGm + rBegin, 0, static_cast<uint16_t>(kSplits), rBurstBlks, wsSrcGapBlks, wsDstGapBlks);
+            set_flag(PIPE_MTE2, PIPE_V, EVENT_ID5);
+            wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID5);
+
+            TreeReduceWsRows(wsBuf, kSplits, rAln64);
+            if (alpha != 1.0F) {
+                const uint32_t aFull64 = rCnt / VEC_F32_ELEMS;
+                const uint32_t aRem64 = rCnt & VEC_F32_MASK;
+                if (aFull64 > 0U) {
+                    set_vector_mask(0ULL, kMaskAll);
+                    vmuls(wsBuf, wsBuf, alpha, static_cast<uint8_t>(aFull64), 1, 1, kVecRepBlks, kVecRepBlks);
+                }
+                if (aRem64 > 0U) {
+                    set_vector_mask(0ULL, (1ULL << aRem64) - 1ULL);
+                    vmuls(
+                        wsBuf + aFull64 * VEC_F32_ELEMS, wsBuf + aFull64 * VEC_F32_ELEMS, alpha, 1, 1, 1, kVecRepBlks,
+                        kVecRepBlks);
+                }
+                pipe_barrier(PIPE_V);
+            }
+
+            set_flag(PIPE_V, PIPE_MTE3, EVENT_ID5);
+            wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID5);
+            const uint64_t yDstAddr = yPtr + static_cast<uint64_t>(rBegin) * F32_BYTES;
+            if ((rCnt & BLK_F32_MASK) == 0U && (yDstAddr & ALIGN_MASK_U64) == 0ULL) {
+                copy_ubuf_to_gm(
+                    reinterpret_cast<__gm__ void*>(yDstAddr), wsBuf, 0, 1, static_cast<uint16_t>(rCnt / BLK_F32_ELEMS),
+                    0, 0);
+            } else {
+                copy_ubuf_to_gm_align_b32(
+                    reinterpret_cast<__gm__ void*>(yDstAddr), wsBuf, 0, 1, rCnt * F32_BYTES, 0, 0, 0, 0);
+            }
+            set_flag(PIPE_MTE3, PIPE_S, EVENT_ID5);
+            wait_flag(PIPE_MTE3, PIPE_S, EVENT_ID5);
+        }
+    }
+
+    GEMV_INLINE static void IssueATile1D(
+        uint32_t sl, uint64_t aPtr, bool aPtrAln32, uint32_t colStart, uint32_t cols, uint32_t m, uint32_t n,
+        uint32_t& outMis, bool& outPad)
+    {
+        if ASCEND_IS_AIV {
+            __ubuf__ void* dst = UbPtr<void>(kUbRing + static_cast<uintptr_t>(sl) * kRingSlotBytes);
+            const uint64_t byteStart = aPtr + static_cast<uint64_t>(colStart) * m * F32_BYTES;
+            // Use 32B-aligned 1D copy_gm_to_ubuf for all interior tiles and the aligned prefix of the final tile.
+            if (__builtin_expect(aPtrAln32, 1)) {
+                const uint64_t alnAddr = byteStart & ~ALIGN_MASK_U64;
+                const uint32_t mis = static_cast<uint32_t>((byteStart & ALIGN_MASK_U64) / F32_BYTES);
+                const uint32_t totalElems = mis + cols * m;
+                if (__builtin_expect(colStart + cols < n, 1)) {
+                    const uint16_t nBlks = static_cast<uint16_t>((totalElems + BLK_F32_MASK) / BLK_F32_ELEMS);
+                    copy_gm_to_ubuf(dst, reinterpret_cast<__gm__ void*>(alnAddr), 0, 1, nBlks, 0, 0);
+                } else {
+                    const uint16_t fullBlks = static_cast<uint16_t>(totalElems / BLK_F32_ELEMS);
+                    const uint32_t mainBytes = static_cast<uint32_t>(fullBlks) * ALIGN_BYTES;
+                    if (fullBlks > 0U) {
+                        copy_gm_to_ubuf(dst, reinterpret_cast<__gm__ void*>(alnAddr), 0, 1, fullBlks, 0, 0);
+                    }
+                    const uint32_t remElems = totalElems - static_cast<uint32_t>(fullBlks) * BLK_F32_ELEMS;
+                    if (remElems > 0U) {
+                        copy_gm_to_ubuf_align_b32(
+                            UbPtr<void>(kUbRing + static_cast<uintptr_t>(sl) * kRingSlotBytes + mainBytes),
+                            reinterpret_cast<__gm__ void*>(alnAddr + mainBytes), 0, 1, remElems * F32_BYTES, 0, 0, 0,
+                            0);
+                    }
+                }
+                outMis = mis;
+                outPad = false;
+            } else {
+                copy_gm_to_ubuf_align_b32(
+                    dst, reinterpret_cast<__gm__ void*>(byteStart), 0, 1, cols * m * F32_BYTES, 0, 0, 0, 0);
+                outMis = 0U;
+                outPad = true;
+            }
+        }
+    }
+
+    GEMV_INLINE static void AccumulateTile1D(
+        __ubuf__ float* aSlot, __ubuf__ float* xCur, uint32_t cCnt, uint32_t m, uint32_t mis, bool usedPad,
+        uint32_t phasePeriod)
+    {
+        if ASCEND_IS_AIV {
+            (void)usedPad;
+            if (phasePeriod == 0U) {
+                return;
+            }
+#pragma clang loop unroll(disable)
+            for (uint32_t c = 0U; c < cCnt; ++c) {
+                float xv = xCur[c];
+                const uint32_t off = mis + c * m;
+                const uint32_t base32 = off & ~BLK_F32_MASK;
+                const uint32_t ph = off & BLK_F32_MASK;
+                __ubuf__ float* dst = UbPtr<float>(kUbAccP + static_cast<uintptr_t>(ph) * kPhaseStrideBytes);
+                __ubuf__ float* src = aSlot + base32;
+                VaxpyPhaseAlignedF32Raw(dst, src, xv, ph, m);
+                if (((c + 1U) % phasePeriod) == 0U) {
+                    pipe_barrier(PIPE_V);
+                }
+            }
+            if ((cCnt % phasePeriod) != 0U) {
+                pipe_barrier(PIPE_V);
+            }
+        }
+    }
+};
+
+inline bool CanUseSplitKRawF32Host(const uint8_t* workspace, const GemvBatchedTilingData& tiling)
+{
+    constexpr uint32_t kMaxRawSplits = 64U;
+    if (workspace == nullptr || ((reinterpret_cast<uintptr_t>(workspace) & ALIGN_MASK_U64) != 0ULL)) {
+        return false;
+    }
+    if (tiling.dtype != GEMV_BATCHED_DTYPE_S || tiling.batchCount != 1U || tiling.incx != 1 || tiling.incy != 1 ||
+        (tiling.flags & GEMV_BATCHED_FLAG_BETA_ZERO) == 0U || tiling.m == 0U || tiling.m > SK_MAX_M || tiling.n == 0U ||
+        tiling.tilesPerBatch < PAIR_FACTOR || tiling.tilesPerBatch > kMaxRawSplits ||
+        tiling.tilesPerBatch != tiling.usedCoreNum || static_cast<uint32_t>(tiling.lda) < tiling.m) {
+        return false;
+    }
+    const uint64_t srcGapBytes = (static_cast<uint64_t>(tiling.lda) - static_cast<uint64_t>(tiling.m)) * F32_BYTES;
+    return srcGapBytes <= UINT32_MAX_U64;
+}
+
+inline bool CanUseSplitKRaw1DF32Host(const uint8_t* workspace, const GemvBatchedTilingData& tiling)
+{
+    constexpr uint32_t kMax1DM = 2048U;
+    return CanUseSplitKRawF32Host(workspace, tiling) && (tiling.m <= kMax1DM) &&
+           (static_cast<uint32_t>(tiling.lda) == tiling.m) && ((tiling.m & BLK_F32_MASK) != 0U);
+}
+
 } // namespace
 
-DEFINE_GEMV_BATCHED_5_SPLITK_KERNELS(gemv_batched_n_splitk, GemvBatchedNSplitKKernel)
+DEFINE_GEMV_BATCHED_5_SPLITK_KERNELS(gemv_batched_n_splitk_base, GemvBatchedNSplitKKernel)
 DEFINE_GEMV_BATCHED_5_SPLITK_KERNELS(gemv_batched_n_splitk_small, GemvBatchedNSplitKSmallKernel)
+
+extern "C" __global__ __aicore__ __attribute__((aligned(512))) void gemv_batched_n_splitk_raw1d_s_kernel(
+    GM_ADDR aArray, GM_ADDR xArray, GM_ADDR yArray, GM_ADDR workspace, GemvBatchedTilingData tiling)
+{
+    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
+    GemvBatchedNSplitKRaw1DF32Kernel::Process(aArray, xArray, yArray, workspace, tiling);
+}
+
+aclError gemv_batched_n_splitk_kernel_do(
+    uint8_t* aArray, uint8_t* xArray, uint8_t* yArray, uint8_t* workspace, const GemvBatchedTilingData& tiling,
+    uint32_t numBlocks, void* stream)
+{
+    if (CanUseSplitKRaw1DF32Host(workspace, tiling)) {
+        constexpr uint32_t kCompactSplits = 32U;
+        constexpr uint32_t kCompactMaxM = 1024U;
+        if (numBlocks > kCompactSplits && tiling.m >= SK_COALESCED_RED_MIN_M && tiling.m <= kCompactMaxM) {
+            GemvBatchedTilingData tCompact = tiling;
+            tCompact.tilesPerBatch = kCompactSplits;
+            tCompact.usedCoreNum = kCompactSplits;
+            gemv_batched_n_splitk_raw1d_s_kernel<<<kCompactSplits, nullptr, stream>>>(
+                aArray, xArray, yArray, workspace, tCompact);
+            return ACL_SUCCESS;
+        }
+        gemv_batched_n_splitk_raw1d_s_kernel<<<numBlocks, nullptr, stream>>>(aArray, xArray, yArray, workspace, tiling);
+        return ACL_SUCCESS;
+    }
+    return gemv_batched_n_splitk_base_kernel_do(aArray, xArray, yArray, workspace, tiling, numBlocks, stream);
+}

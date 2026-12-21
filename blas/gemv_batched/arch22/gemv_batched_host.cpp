@@ -54,6 +54,7 @@ constexpr uint32_t SMALL_BATCH_FOUR = 4U;
 constexpr uint32_t SMALL_BATCH_EIGHT = 8U;
 constexpr uint32_t SMALL_BATCH_SIXTEEN = 16U;
 constexpr uint32_t SMALL_M_MAX = 16U;
+constexpr uint32_t N1_TINY_MAX_M = 64U;
 constexpr uint32_t SMALL_M_MIN_N = 64U;
 constexpr uint32_t PRESET_OPN_LARGE_M_MIN = 128U;
 constexpr uint32_t FULL_TILE_MAX_M = 4096U;
@@ -62,6 +63,8 @@ constexpr uint32_t PRESET_OPN_M512 = 512U;
 constexpr uint32_t PRESET_OPN_N1024 = 1024U;
 constexpr uint32_t FLAT_N_MIN_M = 17U;
 constexpr uint32_t FLAT_N_MAX_M = 184U;
+constexpr uint32_t FLAT_N_DEFER_2DY_MAX_M = 128U;
+constexpr uint64_t FLAT_N_SMALL_Y_MAX_SPAN = 1024ULL;
 constexpr uint32_t FLAT_N_MIN_N = 16U;
 constexpr uint64_t FLAT_N_MIN_ELEMS = 131072ULL;
 constexpr uint32_t HUGE_OPN_MIN_M = 2048U;
@@ -101,11 +104,12 @@ constexpr uint64_t WAVE_SKEW_UNIT_Y_ELEMS = 2097152ULL;
 // Split-K OP_N thresholds.
 constexpr uint32_t SPLITK_MAX_BATCH = 8U;
 constexpr uint32_t SPLITK_MIN_N = 256U;
-constexpr uint32_t SPLITK_SMALL_M_MIN = 32U;
 constexpr uint32_t SPLITK_SMALL_M_MAX = 256U;
 constexpr uint64_t SPLITK_SMALL_MIN_ELEMS = 16384ULL;
 constexpr uint32_t SPLITK_LARGE_MAX_BATCH = 4U;
+constexpr uint32_t SPLITK_WS_BANK_PAD_MASK = 255U;
 constexpr uint64_t SPLITK_LARGE_MIN_ELEMS = 250000ULL;
+constexpr uint64_t SPLITK_LARGE_MIN_ELEMS_16B = 128000ULL;
 constexpr uint32_t SPLITK_WS_M_ALIGN = 16U;
 
 // Scale-only kernel tiling constant.
@@ -123,35 +127,56 @@ constexpr uint32_t SMALLN_MAX_N = 15U;
 constexpr uint32_t SMALLN_STRIDED_MAX_M = 64U;
 constexpr uint32_t SMALLN_STRIDED_FP32_MAX_N = 64U;
 constexpr uint32_t SMALLN_STRIDED_16B_MAX_N = 17U;
+constexpr uint32_t SMALLN_1DX_MAX_N = 128U;
+constexpr uint32_t SMALLN_1DX_VEC_ALIGN = 64U;
+constexpr uint64_t SMALLN_1DX_16B_MAX_A_ELEMS = 4096ULL;
+constexpr uint64_t SMALLN_1DX_16B_MAX_X_SPAN = 33280ULL;
+constexpr uint32_t SMALLN_1DX_BETA_MIN_M = 65U;
+constexpr uint32_t SMALLN_1DX_BETA_MAX_M = 256U;
+constexpr uint32_t SMALLN_1DX_BETA_MAX_Y_BYTES = 32768U;
 
 constexpr uint32_t FLAT_T_MIN_M = 9U;
 constexpr uint32_t FLAT_T_MAX_M = 129U;
 constexpr uint32_t FLAT_T_MIN_N = 16U;
 constexpr uint64_t FLAT_T_MIN_ELEMS = 4096ULL;
 
-constexpr uint32_t SINGLE_FLAT_MIN_M = 17U;
-constexpr uint64_t SINGLE_FLAT_INCY = 2ULL;
-constexpr uint32_t SINGLE_FLAT_MAX_COLS = 112U;
-
 constexpr uint32_t FLAT_MID_MIN_M = 130U;
 constexpr uint32_t FLAT_MID_MAX_M = 520U;
 constexpr uint32_t FLAT_MID_FP32_MIN_N = 32U;
 constexpr uint32_t FLAT_MID_16B_LARGE_N = 1024U;
 constexpr uint32_t FLAT_MID_16B_MED_N = 512U;
-constexpr uint32_t FLAT_MID_16B_MAX_BATCH = 32U;
+constexpr uint32_t FLAT_MID_SMALLY_MAX_N = 512U;
+constexpr uint32_t FLAT_MID_SMALLY_CHUNKS = 2U;
+constexpr uint32_t FLAT_MID_SMALLY_WIN_MAX_SPAN = 1024U;
+constexpr uint32_t FLAT_MID_SMALLY_MAX_CHUNK = 256U;
+constexpr uint32_t FLAT_MID_SMALLY_SPLIT_MIN_N = 256U;
+constexpr uint32_t FLAT_MID_SMALLY_TILE_COLS = 16U;
+constexpr uint32_t FLAT_MID_SMALLY_MAX_TPB = 32U;
+constexpr uint32_t NFULL_STRIDED_Y_MAX_ROWS = 256U;
+constexpr int32_t NFULL_HALF64_STRIDE = 64;
+constexpr uint32_t NFULL_HALF64_MIN_ROWS = 512U;
+constexpr uint32_t KEEP_SINGLE_N_STRIDED_Y_MAX_N = 32U;
+constexpr uint32_t KEEP_SINGLE_N_STRIDED_Y_MIN_M = 512U;
+constexpr uint32_t STRIDED_Y_SPLIT4_MIN_M = 1024U;
+constexpr uint64_t STRIDED_Y_FULL_HW_MIN_BYTES = 32ULL * BYTES_PER_MIB;
 
 constexpr uint32_t BIGM_PIN_MIN_M = 512U;
 constexpr uint32_t BIGM_PIN_M_ALIGN = 512U;
 constexpr uint32_t BIGM_PIN_MAX_N = 64U;
+constexpr uint32_t BIGM_PIN_MAX_CORES = 64U;
+constexpr uint32_t BIGM_PIN_CALIB_PHYS_CORES = 128U;
+constexpr uint32_t BIGM_PIN_CALIB_TABLES = 3U;
+constexpr size_t BIGM_PIN_SYNC_SLOT_BYTES = 32U;
+constexpr size_t BIGM_PIN_WS_ALIGN_BYTES = 512U;
 constexpr uint64_t BIGM_PIN_MAX_X_STRIDE_BYTES = 256ULL;
 constexpr uint64_t BIGM_PIN_MIN_TOTAL_BYTES = 180ULL * BYTES_PER_MIB;
 constexpr uint64_t BIGM_PIN_MAX_A_BYTES = 120ULL * BYTES_PER_MIB;
 
 constexpr uint32_t BIGM_MIN_M = 1984U;
-constexpr uint32_t BIGM_FLAT_F32_MAX_M = 2048U;
-constexpr uint32_t BIGM_FLAT_F32_MIN_N = 256U;
-constexpr uint64_t BIGM_FLAT_F32_MIN_ELEMS = 40000000ULL;
 constexpr uint32_t BIGM_STRIDED_MIN_M = 1000U;
+constexpr uint32_t BIGM_FAST_S_MAX_N = 128U;
+constexpr uint32_t BIGM_FAST_S_DUAL_MAX_LOCAL_BC = 60U;
+constexpr uint32_t EVEN_CORE_MASK = ~1U;
 
 uint64_t AbsStrideU64(int32_t inc)
 {
@@ -297,9 +322,34 @@ uint32_t ChoosePresetOpTTiles(
         (dtype == GEMV_BATCHED_DTYPE_S) ? KEEP_SINGLE_T_FP32_MAX_M : KEEP_SINGLE_T_16B_MAX_M;
     if (m >= FLAT_N_MIN_M && m <= keepSingleTMaxM && batchCount >= SMALL_BATCH_TWO_WAVES * coreNum &&
         absIncy > SINGLE_TILE) {
+        if (dtype != GEMV_BATCHED_DTYPE_S && totalElems >= WAVE_SKEW_HUGE_ELEMS && absIncy <= SMALL_STRIDE_MAX &&
+            n >= FLAT_MID_16B_MED_N) {
+            return DOUBLE_TILE;
+        }
         return (n >= KEEP_SINGLE_T_SPLIT_N) ? DOUBLE_TILE : SINGLE_TILE;
     }
     return 0U;
+}
+
+bool IsFp32OutputDtype(uint32_t dtype)
+{
+    return dtype == GEMV_BATCHED_DTYPE_S || dtype == GEMV_BATCHED_DTYPE_HSS || dtype == GEMV_BATCHED_DTYPE_TSS;
+}
+
+bool ShouldUseStridedYOpNPreset(
+    bool isOpN, uint32_t dtype, uint32_t m, uint32_t n, uint64_t absIncy, uint32_t batchCount, uint32_t coreNum)
+{
+    return isOpN && IsFp32OutputDtype(dtype) && m >= KEEP_SINGLE_N_STRIDED_Y_MIN_M && m <= FULL_TILE_MAX_M &&
+           n <= KEEP_SINGLE_N_STRIDED_Y_MAX_N && absIncy > SMALL_STRIDE_MAX &&
+           batchCount >= SMALL_BATCH_TWO_WAVES * coreNum;
+}
+
+bool ShouldKeepSingleStrideGather(
+    uint32_t inDim, uint32_t outDim, uint64_t absIncx, uint32_t batchCount, uint32_t coreNum)
+{
+    const bool highImbalance =
+        batchCount < SMALL_BATCH_TWO_WAVES * coreNum && outDim >= STRIDE_GATHER_OUT_IN_RATIO * inDim;
+    return absIncx > SMALL_STRIDE_MAX && batchCount >= coreNum && inDim >= STRIDE_GATHER_MIN_IN_DIM && !highImbalance;
 }
 
 uint32_t ChoosePresetTilesPerBatch(
@@ -312,15 +362,18 @@ uint32_t ChoosePresetTilesPerBatch(
     }
     const uint32_t inDim = isOpN ? n : m;
     const uint32_t outDim = isOpN ? m : n;
-    // Balance 16-batch large-m OP_N with small n and small-stride x across 40 AIV cores.
+    // Balance 16-batch large-m OP_N with small n and small-stride x across active AIV cores.
     if (isOpN && m >= HUGE_OPN_MIN_M && n <= HUGE_OPN_MAX_N && batchCount == SMALL_BATCH_SIXTEEN &&
         absIncx <= SMALL_STRIDE_MAX) {
         return HUGE_OPN_TILES;
     }
+    // Balance strided-Y FP32-output full-column OP_N across active cores for MTE3 granularity and wave balance.
+    if (ShouldUseStridedYOpNPreset(isOpN, dtype, m, n, absIncy, batchCount, coreNum)) {
+        return (m >= STRIDED_Y_SPLIT4_MIN_M) ? SMALL_BATCH_EIGHT : DOUBLE_TILE;
+    }
     // Avoid redundant large-stride x gathers when batches already saturate cores,
     // except when low-batch imbalance is high and outDim >= 4 * inDim.
-    if (absIncx > SMALL_STRIDE_MAX && batchCount >= coreNum && inDim >= STRIDE_GATHER_MIN_IN_DIM &&
-        !(batchCount < SMALL_BATCH_TWO_WAVES * coreNum && outDim >= STRIDE_GATHER_OUT_IN_RATIO * inDim)) {
+    if (ShouldKeepSingleStrideGather(inDim, outDim, absIncx, batchCount, coreNum)) {
         return SINGLE_TILE;
     }
     if (isOpN) {
@@ -393,7 +446,7 @@ uint32_t ChooseTilesPerBatch(
     return std::max(SINGLE_TILE, std::min(tilesPerBatch, outDim));
 }
 
-bool ShouldUseSplitKN(uint32_t m, uint32_t n, uint32_t lda, uint32_t batchCount, uint32_t coreNum)
+bool ShouldUseSplitKN(uint32_t dtype, uint32_t m, uint32_t n, uint32_t lda, uint32_t batchCount, uint32_t coreNum)
 {
     if (batchCount == 0U || batchCount > SPLITK_MAX_BATCH || m > FULL_TILE_MAX_M || n < SPLITK_MIN_N || lda != m) {
         return false;
@@ -405,7 +458,9 @@ bool ShouldUseSplitKN(uint32_t m, uint32_t n, uint32_t lda, uint32_t batchCount,
     if (m <= SPLITK_SMALL_M_MAX && static_cast<uint64_t>(m) * n >= SPLITK_SMALL_MIN_ELEMS) {
         return true;
     }
-    return batchCount <= SPLITK_LARGE_MAX_BATCH && static_cast<uint64_t>(m) * n >= SPLITK_LARGE_MIN_ELEMS;
+    const uint64_t minLargeElems =
+        (dtype == GEMV_BATCHED_DTYPE_S) ? SPLITK_LARGE_MIN_ELEMS : SPLITK_LARGE_MIN_ELEMS_16B;
+    return batchCount <= SPLITK_LARGE_MAX_BATCH && static_cast<uint64_t>(m) * n >= minLargeElems;
 }
 
 aclblasStatus_t ValidateGemvScalarsAndDims(
@@ -533,12 +588,16 @@ aclblasStatus_t TryDispatchSplitKN(
     uint32_t coreNum, bool& handled)
 {
     handled = false;
-    if (!ShouldUseSplitKN(tiling.m, tiling.n, static_cast<uint32_t>(tiling.lda), tiling.batchCount, coreNum)) {
+    const bool useSplitK = ShouldUseSplitKN(
+        tiling.dtype, tiling.m, tiling.n, static_cast<uint32_t>(tiling.lda), tiling.batchCount, coreNum);
+    if (!useSplitK) {
         return ACLBLAS_STATUS_SUCCESS;
     }
     const uint32_t kSplits = std::min(coreNum / tiling.batchCount, tiling.n);
     const uint32_t mAligned = ((tiling.m + SPLITK_WS_M_ALIGN - 1U) / SPLITK_WS_M_ALIGN) * SPLITK_WS_M_ALIGN;
-    const size_t wsNeeded = static_cast<size_t>(tiling.batchCount) * kSplits * mAligned * sizeof(float);
+    const uint32_t wsRowStride =
+        ((mAligned & SPLITK_WS_BANK_PAD_MASK) == 0U) ? (mAligned + SPLITK_WS_M_ALIGN) : mAligned;
+    const size_t wsNeeded = static_cast<size_t>(tiling.batchCount) * kSplits * wsRowStride * sizeof(float);
     void* wsPtr = GetEffectiveWorkspace(handle);
     if (kSplits < DOUBLE_TILE || wsPtr == nullptr || GetEffectiveWorkspaceSize(handle) < wsNeeded) {
         return ACLBLAS_STATUS_SUCCESS;
@@ -548,7 +607,7 @@ aclblasStatus_t TryDispatchSplitKN(
     tiling.tilesPerBatch = kSplits;
     tiling.usedCoreNum = usedCoreNum;
     const aclError launchRet =
-        (tiling.m > SPLITK_SMALL_M_MIN && tiling.m <= SPLITK_SMALL_M_MAX) ?
+        (tiling.m <= SPLITK_SMALL_M_MAX) ?
             gemv_batched_n_splitk_small_kernel_do(
                 aPtr, xPtr, yPtr, reinterpret_cast<uint8_t*>(wsPtr), tiling, usedCoreNum, handle->stream) :
             gemv_batched_n_splitk_kernel_do(
@@ -565,19 +624,49 @@ bool ShouldUseOpNDotSmallN(const GemvBatchedTilingData& tiling)
            tiling.tilesPerBatch == SINGLE_TILE && absIncx <= SMALLN_MAX_STRIDE && absIncy <= SMALLN_MAX_STRIDE;
 }
 
-aclError LaunchOpNKernel(
-    uint8_t* aPtr, uint8_t* xPtr, uint8_t* yPtr, const GemvBatchedTilingData& tiling, bool oddTightA,
-    uint64_t totalElems, aclrtStream stream)
+bool ShouldUseOpNN1Tiny(const GemvBatchedTilingData& tiling, uint32_t maxTileRows)
 {
-    const uint32_t aElems = (tiling.dtype == GEMV_BATCHED_DTYPE_S) ? FP32_ALIGN_ELEMS : FP16_ALIGN_ELEMS;
-    const uint32_t mGroups = (tiling.m + aElems - 1U) / aElems;
-    const uint32_t maxGroups = (mGroups + tiling.tilesPerBatch - 1U) / tiling.tilesPerBatch;
-    const uint32_t maxTileRows = std::min(tiling.m, maxGroups * aElems);
+    if (tiling.n != SINGLE_TILE || maxTileRows > FULL_TILE_MAX_M) {
+        return false;
+    }
+    const uint64_t absIncy = AbsStrideU64(tiling.incy);
+    const uint64_t outBytes = IsFp32OutputDtype(tiling.dtype) ? FP32_ELEM_BYTES : FP16_ELEM_BYTES;
+    const uint64_t gapYBytes = (absIncy > 0ULL) ? ((absIncy - 1ULL) * outBytes) : 0ULL;
+    return tiling.tilesPerBatch == SINGLE_TILE && tiling.beta == SCALAR_ZERO && tiling.m <= N1_TINY_MAX_M &&
+           tiling.incy > static_cast<int32_t>(SMALL_STRIDE_MAX) && gapYBytes <= UINT32_MAX_U64;
+}
+
+bool ShouldUseOpNSmallTight1D(const GemvBatchedTilingData& tiling, bool oddTightA, uint64_t absIncx, uint64_t absIncy)
+{
+    return oddTightA && tiling.m >= SINGLE_TILE && tiling.m <= N_ROW_TILE_MAX && tiling.n >= SINGLE_TILE &&
+           tiling.n <= N_ROW_TILE_MAX && tiling.batchCount >= SINGLE_TILE && tiling.batchCount <= SMALL_BATCH_EIGHT &&
+           absIncx <= SMALL_STRIDE_MAX && absIncy <= SMALL_STRIDE_MAX;
+}
+
+bool ShouldUseOpNFlat(
+    const GemvBatchedTilingData& tiling, bool oddTightA, uint64_t totalElems, uint64_t absIncy, uint64_t spanY,
+    uint64_t gapYBytes)
+{
+    const bool flatStoreSupported =
+        (tiling.incy == 1) ||
+        (absIncy >= DOUBLE_TILE && absIncy <= SMALL_STRIDE_MAX && spanY <= FLAT_N_SMALL_Y_MAX_SPAN) ||
+        (absIncy > SMALL_STRIDE_MAX && tiling.m <= FLAT_N_DEFER_2DY_MAX_M && gapYBytes <= UINT32_MAX_U64);
+    return tiling.tilesPerBatch == SINGLE_TILE && oddTightA && tiling.beta == SCALAR_ZERO && tiling.m >= FLAT_N_MIN_M &&
+           tiling.m <= FLAT_N_MAX_M && tiling.n >= FLAT_N_MIN_N && totalElems >= FLAT_N_MIN_ELEMS && flatStoreSupported;
+}
+
+aclError TryLaunchOpNDotOrSmall(
+    uint8_t* aPtr, uint8_t* xPtr, uint8_t* yPtr, const GemvBatchedTilingData& tiling, uint32_t maxTileRows,
+    aclrtStream stream, bool& handled)
+{
+    handled = false;
     if (tiling.m <= SMALL_M_MAX && tiling.n >= SMALL_M_MIN_N && static_cast<uint32_t>(tiling.lda) == tiling.m &&
         tiling.tilesPerBatch == SINGLE_TILE) {
+        handled = true;
         return gemv_batched_n_smallm_kernel_do(aPtr, xPtr, yPtr, tiling, tiling.usedCoreNum, stream);
     }
     if (ShouldUseOpNDotSmallN(tiling)) {
+        handled = true;
         GemvBatchedTilingData dotTiling = tiling;
         dotTiling.trans = GEMV_BATCHED_TRANS_T;
         dotTiling.m = tiling.n;
@@ -588,15 +677,72 @@ aclError LaunchOpNKernel(
         }
         return gemv_batched_t_smalln_kernel_do(aPtr, xPtr, yPtr, dotTiling, dotTiling.usedCoreNum, stream);
     }
-    if (tiling.n == SINGLE_TILE && maxTileRows <= FULL_TILE_MAX_M) {
-        return gemv_batched_n1_kernel_do(aPtr, xPtr, yPtr, tiling, tiling.usedCoreNum, stream);
+    if (ShouldUseOpNN1Tiny(tiling, maxTileRows)) {
+        handled = true;
+        return gemv_batched_n1_tiny_kernel_do(aPtr, xPtr, yPtr, tiling, tiling.usedCoreNum, stream);
     }
-    if (tiling.tilesPerBatch == SINGLE_TILE && oddTightA && tiling.beta == SCALAR_ZERO && tiling.m >= FLAT_N_MIN_M &&
-        tiling.m <= FLAT_N_MAX_M && tiling.n >= FLAT_N_MIN_N && totalElems >= FLAT_N_MIN_ELEMS) {
+    return ACL_SUCCESS;
+}
+
+aclError LaunchOpNFullVariant(
+    uint8_t* aPtr, uint8_t* xPtr, uint8_t* yPtr, const GemvBatchedTilingData& tiling, uint32_t maxTileRows,
+    uint64_t absIncy, uint64_t spanY, uint64_t gapYBytes, aclrtStream stream)
+{
+    const bool isF32Out = IsFp32OutputDtype(tiling.dtype);
+    if (isF32Out && tiling.beta == SCALAR_ZERO && tiling.incy > static_cast<int32_t>(SMALL_STRIDE_MAX) &&
+        maxTileRows <= NFULL_STRIDED_Y_MAX_ROWS && gapYBytes <= UINT32_MAX_U64) {
+        GemvBatchedTilingData launchTiling = tiling;
+        if (launchTiling.dtype == GEMV_BATCHED_DTYPE_S &&
+            spanY * FP32_ELEM_BYTES * launchTiling.batchCount >= STRIDED_Y_FULL_HW_MIN_BYTES) {
+            const uint32_t hwCores = std::min(GetCachedAivCoreCount(), BIGM_PIN_MAX_CORES);
+            if (hwCores > launchTiling.usedCoreNum) {
+                launchTiling.usedCoreNum = hwCores;
+            }
+        }
+        return gemv_batched_n_full_strided_y_kernel_do(
+            aPtr, xPtr, yPtr, launchTiling, launchTiling.usedCoreNum, stream);
+    }
+    if (!isF32Out && tiling.tilesPerBatch == SINGLE_TILE && tiling.incy == NFULL_HALF64_STRIDE &&
+        maxTileRows >= NFULL_HALF64_MIN_ROWS) {
+        return gemv_batched_n_full_half64_kernel_do(aPtr, xPtr, yPtr, tiling, tiling.usedCoreNum, stream);
+    }
+    if (tiling.beta == SCALAR_ZERO && absIncy <= SMALL_STRIDE_MAX) {
+        return gemv_batched_n_full_smally_kernel_do(aPtr, xPtr, yPtr, tiling, tiling.usedCoreNum, stream);
+    }
+    return gemv_batched_n_full_kernel_do(aPtr, xPtr, yPtr, tiling, tiling.usedCoreNum, stream);
+}
+
+aclError LaunchOpNKernel(
+    uint8_t* aPtr, uint8_t* xPtr, uint8_t* yPtr, const GemvBatchedTilingData& tiling, bool oddTightA,
+    uint64_t totalElems, aclrtStream stream)
+{
+    const uint32_t aElems = (tiling.dtype == GEMV_BATCHED_DTYPE_S) ? FP32_ALIGN_ELEMS : FP16_ALIGN_ELEMS;
+    const uint32_t mGroups = (tiling.m + aElems - 1U) / aElems;
+    const uint32_t maxGroups = (mGroups + tiling.tilesPerBatch - 1U) / tiling.tilesPerBatch;
+    const uint32_t maxTileRows = std::min(tiling.m, maxGroups * aElems);
+    bool handled = false;
+    const aclError smallRet = TryLaunchOpNDotOrSmall(aPtr, xPtr, yPtr, tiling, maxTileRows, stream, handled);
+    if (handled) {
+        return smallRet;
+    }
+    const uint64_t absIncx = AbsStrideU64(tiling.incx);
+    const uint64_t absIncy = AbsStrideU64(tiling.incy);
+    if (ShouldUseOpNSmallTight1D(tiling, oddTightA, absIncx, absIncy)) {
+        GemvBatchedTilingData launchTiling = tiling;
+        launchTiling.tilesPerBatch = SINGLE_TILE;
+        launchTiling.usedCoreNum = tiling.batchCount;
+        return gemv_batched_n_small_tight_1d_kernel_do(
+            aPtr, xPtr, yPtr, launchTiling, launchTiling.usedCoreNum, stream);
+    }
+    const uint64_t spanY = 1ULL + static_cast<uint64_t>(tiling.m - 1U) * absIncy;
+    const uint64_t gapYBytes = (absIncy > 0ULL) ? ((absIncy - 1ULL) * FP32_ELEM_BYTES) : 0ULL;
+    if (ShouldUseOpNFlat(tiling, oddTightA, totalElems, absIncy, spanY, gapYBytes)) {
         return gemv_batched_n_flat_kernel_do(aPtr, xPtr, yPtr, tiling, tiling.usedCoreNum, stream);
     }
-    if (maxTileRows <= FULL_TILE_MAX_M && maxTileRows > N_ROW_TILE_MAX) {
-        return gemv_batched_n_full_kernel_do(aPtr, xPtr, yPtr, tiling, tiling.usedCoreNum, stream);
+    const bool stridedFullSplit =
+        (tiling.m >= STRIDED_Y_SPLIT4_MIN_M && absIncy > SMALL_STRIDE_MAX && tiling.tilesPerBatch >= SMALL_BATCH_FOUR);
+    if (maxTileRows <= FULL_TILE_MAX_M && (maxTileRows > N_ROW_TILE_MAX || stridedFullSplit)) {
+        return LaunchOpNFullVariant(aPtr, xPtr, yPtr, tiling, maxTileRows, absIncy, spanY, gapYBytes, stream);
     }
     return gemv_batched_n_kernel_do(aPtr, xPtr, yPtr, tiling, tiling.usedCoreNum, stream);
 }
@@ -622,7 +768,11 @@ bool ShouldUseSmallNStridedT(const GemvBatchedTilingData& tiling, uint64_t absIn
     const bool tinyBatchedCase = tiling.m <= SMALL_M_MAX && tiling.n <= SMALLN_MAX_N &&
                                  tiling.batchCount >= SMALL_BATCH_SIXTEEN &&
                                  (tiling.m > SINGLE_TILE || tiling.dtype == GEMV_BATCHED_DTYPE_S);
-    const bool stridedSmallCase = tiling.m <= SMALLN_STRIDED_MAX_M &&
+    const bool preferFlatSmallM = (tiling.dtype == GEMV_BATCHED_DTYPE_S) && (tiling.m <= SMALL_M_MAX) &&
+                                  (tiling.m >= FLAT_T_MIN_M) && (tiling.n > SMALLN_MAX_N) &&
+                                  (static_cast<uint32_t>(tiling.lda) == tiling.m) &&
+                                  ((tiling.m % FP32_ALIGN_ELEMS) != 0U);
+    const bool stridedSmallCase = tiling.m <= SMALLN_STRIDED_MAX_M && !preferFlatSmallM &&
                                   ((tiling.dtype == GEMV_BATCHED_DTYPE_S && tiling.n <= SMALLN_STRIDED_FP32_MAX_N) ||
                                    tiling.n <= SMALLN_STRIDED_16B_MAX_N) &&
                                   absIncx > SMALL_STRIDE_MAX && absIncy > SMALL_STRIDE_MAX &&
@@ -653,6 +803,35 @@ bool ShouldUseT1Tiny(const GemvBatchedTilingData& tiling, uint64_t absIncy)
            tiling.beta == SCALAR_ZERO && tiling.tilesPerBatch == SINGLE_TILE && tiling.n <= T1_TINY_MAX_N;
 }
 
+bool ShouldUseSmallN1DXT(const GemvBatchedTilingData& tiling, uint64_t absIncx, uint64_t absIncy)
+{
+    const bool isFp32 = (tiling.dtype == GEMV_BATCHED_DTYPE_S);
+    const uint64_t elemBytes = isFp32 ? FP32_ELEM_BYTES : FP16_ELEM_BYTES;
+    const uint32_t rowStride = ((tiling.m + SMALLN_1DX_VEC_ALIGN - 1U) / SMALLN_1DX_VEC_ALIGN) * SMALLN_1DX_VEC_ALIGN;
+    const uint64_t spanX = 1ULL + static_cast<uint64_t>(tiling.m - 1U) * absIncx;
+    const uint64_t spanXBytes = spanX * elemBytes;
+    const bool fitsTile = (static_cast<uint64_t>(tiling.n) * rowStride <= SMALLN_1DX_16B_MAX_A_ELEMS) &&
+                          (spanX <= SMALLN_1DX_16B_MAX_X_SPAN) && (spanXBytes <= UINT32_MAX_U64);
+    return fitsTile && tiling.tilesPerBatch == SINGLE_TILE && tiling.beta == SCALAR_ZERO && tiling.m > SMALL_M_MAX &&
+           tiling.m <= SMALLN_MAX_M && tiling.n <= SMALLN_MAX_N && tiling.batchCount >= SMALL_BATCH_SIXTEEN &&
+           tiling.incx > static_cast<int32_t>(SMALL_STRIDE_MAX) && (absIncx - 1ULL) * elemBytes <= UINT32_MAX_U64 &&
+           absIncy > SMALL_STRIDE_MAX && (absIncy - 1ULL) * FP32_ELEM_BYTES <= UINT32_MAX_U64;
+}
+
+bool ShouldUseSmallN1DXBetaT(const GemvBatchedTilingData& tiling, uint64_t absIncx, uint64_t absIncy)
+{
+    const uint64_t outBytes = (tiling.dtype == GEMV_BATCHED_DTYPE_HSH || tiling.dtype == GEMV_BATCHED_DTYPE_TST) ?
+                                  FP16_ELEM_BYTES :
+                                  FP32_ELEM_BYTES;
+    const uint64_t ySpanBytes = (1ULL + static_cast<uint64_t>(tiling.n - 1U) * absIncy) * outBytes;
+    return tiling.dtype != GEMV_BATCHED_DTYPE_S && tiling.tilesPerBatch == SINGLE_TILE && tiling.beta != SCALAR_ZERO &&
+           static_cast<uint32_t>(tiling.lda) == tiling.m && tiling.m >= SMALLN_1DX_BETA_MIN_M &&
+           tiling.m <= SMALLN_1DX_BETA_MAX_M && tiling.n <= SMALLN_1DX_MAX_N &&
+           tiling.batchCount >= SMALL_BATCH_SIXTEEN && tiling.incx > static_cast<int32_t>(SMALL_STRIDE_MAX) &&
+           absIncx * FP16_ELEM_BYTES <= BIGM_PIN_MAX_X_STRIDE_BYTES && absIncy > SMALL_STRIDE_MAX &&
+           (absIncy - 1ULL) * FP32_ELEM_BYTES <= UINT32_MAX_U64 && ySpanBytes <= SMALLN_1DX_BETA_MAX_Y_BYTES;
+}
+
 bool ShouldUseFlatMidT(const GemvBatchedTilingData& tiling, bool oddTightA)
 {
     if (!oddTightA || tiling.m < FLAT_MID_MIN_M || tiling.m > FLAT_MID_MAX_M) {
@@ -661,22 +840,22 @@ bool ShouldUseFlatMidT(const GemvBatchedTilingData& tiling, bool oddTightA)
     if (tiling.dtype == GEMV_BATCHED_DTYPE_S) {
         return tiling.n >= FLAT_MID_FP32_MIN_N && (tiling.n / tiling.tilesPerBatch) >= FLAT_MID_FP32_MIN_N;
     }
-    return tiling.n >= FLAT_MID_16B_LARGE_N ||
-           (tiling.n >= FLAT_MID_16B_MED_N && tiling.batchCount <= FLAT_MID_16B_MAX_BATCH);
+    return tiling.n >= FLAT_MID_16B_MED_N;
 }
 
-bool ShouldUseSingleTileFlatT(const GemvBatchedTilingData& tiling, uint64_t absIncy)
+bool ShouldUseFlatMidSmallYT(const GemvBatchedTilingData& tiling, uint64_t absIncy)
 {
-    if (tiling.m < SINGLE_FLAT_MIN_M || absIncy != SINGLE_FLAT_INCY || tiling.beta != SCALAR_ZERO ||
-        static_cast<uint64_t>(tiling.batchCount) * tiling.tilesPerBatch > tiling.usedCoreNum) {
+    if (tiling.beta != SCALAR_ZERO || absIncy == 0ULL || absIncy < DOUBLE_TILE || absIncy > SMALL_STRIDE_MAX ||
+        tiling.n > FLAT_MID_SMALLY_MAX_N) {
         return false;
     }
-    const uint32_t align = (tiling.dtype == GEMV_BATCHED_DTYPE_HSH || tiling.dtype == GEMV_BATCHED_DTYPE_TST) ?
-                               FP16_ALIGN_ELEMS :
-                               FP32_ALIGN_ELEMS;
-    const uint32_t groups = (tiling.n + align - 1U) / align;
-    const uint32_t maxGroups = (groups + tiling.tilesPerBatch - 1U) / tiling.tilesPerBatch;
-    return maxGroups * align <= SINGLE_FLAT_MAX_COLS;
+    const uint32_t outAlign = (tiling.dtype == GEMV_BATCHED_DTYPE_HSH || tiling.dtype == GEMV_BATCHED_DTYPE_TST) ?
+                                  FP16_ALIGN_ELEMS :
+                                  FP32_ALIGN_ELEMS;
+    const uint32_t rawChunk = static_cast<uint32_t>((FLAT_MID_SMALLY_WIN_MAX_SPAN - 1U) / absIncy + 1ULL);
+    const uint32_t clamped = (rawChunk > FLAT_MID_SMALLY_MAX_CHUNK) ? FLAT_MID_SMALLY_MAX_CHUNK : rawChunk;
+    const uint32_t chunkCap = (clamped >= outAlign) ? (clamped & ~(outAlign - 1U)) : clamped;
+    return tiling.n <= FLAT_MID_SMALLY_CHUNKS * chunkCap;
 }
 
 uint32_t ComputeT1TinyCoreNum(const GemvBatchedTilingData& tiling)
@@ -701,54 +880,166 @@ bool ShouldUseFlatT(const GemvBatchedTilingData& tiling, bool oddTightA, uint64_
            totalElems >= FLAT_T_MIN_ELEMS;
 }
 
-bool ShouldUseBigMFlatF32T(const GemvBatchedTilingData& tiling, bool oddTightA, uint64_t totalElems)
+bool ShouldUseBigMFastST(const GemvBatchedTilingData& tiling, uint64_t absIncx, uint64_t absIncy)
 {
-    return tiling.dtype == GEMV_BATCHED_DTYPE_S && oddTightA && tiling.m > BIGM_MIN_M &&
-           tiling.m <= BIGM_FLAT_F32_MAX_M && tiling.n >= BIGM_FLAT_F32_MIN_N && totalElems >= BIGM_FLAT_F32_MIN_ELEMS;
+    return tiling.dtype == GEMV_BATCHED_DTYPE_S && tiling.tilesPerBatch == SINGLE_TILE && tiling.beta == SCALAR_ZERO &&
+           static_cast<uint32_t>(tiling.lda) == tiling.m && tiling.m >= BIGM_STRIDED_MIN_M &&
+           tiling.m <= FULL_TILE_MAX_M && tiling.n <= BIGM_FAST_S_MAX_N &&
+           tiling.incx > static_cast<int32_t>(SMALL_STRIDE_MAX) &&
+           absIncx * FP32_ELEM_BYTES <= BIGM_PIN_MAX_X_STRIDE_BYTES && absIncy > SMALL_STRIDE_MAX &&
+           (absIncy - 1ULL) * FP32_ELEM_BYTES <= UINT32_MAX_U64;
 }
 
-aclError LaunchOpTKernel(
-    uint8_t* aPtr, uint8_t* xPtr, uint8_t* yPtr, GemvBatchedTilingData& tiling, bool oddTightA, uint64_t totalElems,
-    aclrtStream stream)
+bool TryPrepareSplitMWorkspace(
+    aclblasHandle_t handle, uint32_t batchCount, uint32_t n, bool needCalib, aclrtStream stream, uint8_t*& wsPtr,
+    uint8_t*& syncPtr)
 {
-    const uint64_t absIncx = AbsStrideU64(tiling.incx);
-    const uint64_t absIncy = AbsStrideU64(tiling.incy);
+    wsPtr = nullptr;
+    syncPtr = nullptr;
+    void* basePtr = GetEffectiveWorkspace(handle);
+    const size_t availBytes = GetEffectiveWorkspaceSize(handle);
+    if (basePtr == nullptr) {
+        return false;
+    }
+    const uint32_t nAligned = ((n + FP32_ALIGN_ELEMS - 1U) / FP32_ALIGN_ELEMS) * FP32_ALIGN_ELEMS;
+    const size_t wsDataRaw = static_cast<size_t>(batchCount) * nAligned * sizeof(float);
+    const size_t wsDataBytes =
+        ((wsDataRaw + BIGM_PIN_WS_ALIGN_BYTES - 1U) / BIGM_PIN_WS_ALIGN_BYTES) * BIGM_PIN_WS_ALIGN_BYTES;
+    const size_t flagBytes = static_cast<size_t>(BIGM_PIN_MAX_CORES) * BIGM_PIN_SYNC_SLOT_BYTES;
+    const size_t calibSlots =
+        needCalib ? (static_cast<size_t>(BIGM_PIN_CALIB_TABLES) * static_cast<size_t>(BIGM_PIN_CALIB_PHYS_CORES)) : 0U;
+    const size_t syncBytes = flagBytes + calibSlots * BIGM_PIN_SYNC_SLOT_BYTES;
+    if (availBytes < wsDataBytes + syncBytes) {
+        return false;
+    }
+    const size_t tailOff = (availBytes - syncBytes) & ~(BIGM_PIN_WS_ALIGN_BYTES - 1U);
+    if (tailOff < wsDataBytes) {
+        return false;
+    }
+    auto* rawBase = reinterpret_cast<uint8_t*>(basePtr);
+    uint8_t* candSync = rawBase + tailOff;
+    if (aclrtMemsetAsync(candSync, flagBytes, 0, flagBytes, stream) != ACL_SUCCESS) {
+        return false;
+    }
+    wsPtr = rawBase;
+    syncPtr = candSync;
+    return true;
+}
+
+aclError TryLaunchOpTSmall(
+    uint8_t* aPtr, uint8_t* xPtr, uint8_t* yPtr, GemvBatchedTilingData& tiling, uint64_t absIncx, uint64_t absIncy,
+    aclrtStream stream, bool& handled)
+{
+    handled = false;
     if (ShouldUseT1Tiny(tiling, absIncy)) {
+        handled = true;
         tiling.usedCoreNum = ComputeT1TinyCoreNum(tiling);
         return gemv_batched_t1_tiny_kernel_do(aPtr, xPtr, yPtr, tiling, tiling.usedCoreNum, stream);
     }
     if (ShouldUseSingleDotT(tiling, absIncx)) {
+        handled = true;
         return gemv_batched_single_dot_kernel_do(aPtr, xPtr, yPtr, tiling, SINGLE_TILE, stream);
     }
+    if (ShouldUseSmallN1DXT(tiling, absIncx, absIncy)) {
+        handled = true;
+        return gemv_batched_t_smalln_1dx_kernel_do(aPtr, xPtr, yPtr, tiling, tiling.usedCoreNum, stream);
+    }
+    if (ShouldUseSmallN1DXBetaT(tiling, absIncx, absIncy)) {
+        handled = true;
+        return gemv_batched_t_smalln_1dx_beta_kernel_do(aPtr, xPtr, yPtr, tiling, tiling.usedCoreNum, stream);
+    }
     if (ShouldUseSmallNT(tiling, absIncx, absIncy)) {
+        handled = true;
         return gemv_batched_t_smalln_kernel_do(aPtr, xPtr, yPtr, tiling, tiling.usedCoreNum, stream);
     }
+    return ACL_SUCCESS;
+}
+
+aclError TryLaunchOpTFlatOrLargeM(
+    uint8_t* aPtr, uint8_t* xPtr, uint8_t* yPtr, GemvBatchedTilingData& tiling, bool oddTightA, uint64_t totalElems,
+    uint64_t absIncy, aclrtStream stream, bool& handled)
+{
+    handled = false;
     const bool useFlatT = ShouldUseFlatT(tiling, oddTightA, totalElems);
     if (tiling.m <= SMALL_M_MAX && static_cast<uint32_t>(tiling.lda) == tiling.m && !useFlatT) {
+        handled = true;
         return gemv_batched_t_smallm_kernel_do(aPtr, xPtr, yPtr, tiling, tiling.usedCoreNum, stream);
     }
     if (useFlatT) {
-        if (ShouldUseSingleTileFlatT(tiling, absIncy)) {
-            return gemv_batched_t_flat_single_kernel_do(aPtr, xPtr, yPtr, tiling, tiling.usedCoreNum, stream);
-        }
+        handled = true;
         return gemv_batched_t_flat_kernel_do(aPtr, xPtr, yPtr, tiling, tiling.usedCoreNum, stream);
     }
     if (ShouldUseFlatMidT(tiling, oddTightA)) {
+        handled = true;
+        if (ShouldUseFlatMidSmallYT(tiling, absIncy)) {
+            if (tiling.batchCount >= tiling.usedCoreNum && (tiling.batchCount % tiling.usedCoreNum) != 0U &&
+                tiling.n >= FLAT_MID_SMALLY_SPLIT_MIN_N && (tiling.n % FLAT_MID_SMALLY_TILE_COLS) == 0U) {
+                tiling.tilesPerBatch = std::min(FLAT_MID_SMALLY_MAX_TPB, tiling.n / FLAT_MID_SMALLY_TILE_COLS);
+            }
+            return gemv_batched_t_flat_mid_smally_kernel_do(aPtr, xPtr, yPtr, tiling, tiling.usedCoreNum, stream);
+        }
         return gemv_batched_t_flat_mid_kernel_do(aPtr, xPtr, yPtr, tiling, tiling.usedCoreNum, stream);
     }
     if (tiling.m > FULL_TILE_MAX_M) {
+        handled = true;
         return gemv_batched_t_largem_kernel_do(aPtr, xPtr, yPtr, tiling, tiling.usedCoreNum, stream);
     }
+    return ACL_SUCCESS;
+}
+
+aclError LaunchOpTBigMOrDefault(
+    aclblasHandle_t handle, uint8_t* aPtr, uint8_t* xPtr, uint8_t* yPtr, GemvBatchedTilingData& tiling,
+    uint64_t totalElems, uint64_t absIncx, uint64_t absIncy, aclrtStream stream)
+{
     if (ShouldUseBigMPinT(tiling, totalElems, absIncx, absIncy)) {
-        return gemv_batched_t_bigm_pin_kernel_do(aPtr, xPtr, yPtr, tiling, tiling.usedCoreNum, stream);
+        uint8_t* wsPtr = nullptr;
+        uint8_t* syncPtr = nullptr;
+        if (TryPrepareSplitMWorkspace(handle, tiling.batchCount, tiling.n, true, stream, wsPtr, syncPtr)) {
+            const uint32_t hwCores = GetCachedAivCoreCount();
+            const uint32_t maxEvenCores = std::min(hwCores, BIGM_PIN_MAX_CORES) & EVEN_CORE_MASK;
+            const uint32_t pinnedCores = static_cast<uint32_t>(std::min<uint64_t>(maxEvenCores, tiling.batchCount));
+            if (pinnedCores > tiling.usedCoreNum) {
+                tiling.usedCoreNum = pinnedCores;
+            }
+            return gemv_batched_t_bigm_pin_kernel_do(
+                aPtr, xPtr, yPtr, wsPtr, syncPtr, tiling, tiling.usedCoreNum, stream);
+        }
     }
-    if (ShouldUseBigMFlatF32T(tiling, oddTightA, totalElems)) {
-        return gemv_batched_t_bigm_flat_s_kernel_do(aPtr, xPtr, yPtr, tiling, tiling.usedCoreNum, stream);
+    if (ShouldUseBigMFastST(tiling, absIncx, absIncy)) {
+        const bool canDualRaw = (tiling.n <= BIGM_FAST_S_MAX_N) && (tiling.batchCount >= tiling.usedCoreNum) &&
+                                (tiling.usedCoreNum <= BIGM_PIN_MAX_CORES) &&
+                                (tiling.batchCount <= BIGM_FAST_S_DUAL_MAX_LOCAL_BC * tiling.usedCoreNum);
+        if (canDualRaw) {
+            uint8_t* wsPtr = nullptr;
+            uint8_t* syncPtr = nullptr;
+            if (TryPrepareSplitMWorkspace(handle, tiling.batchCount, tiling.n, false, stream, wsPtr, syncPtr)) {
+                return gemv_batched_t_bigm_fast_s_dual_raw_kernel_do(
+                    aPtr, xPtr, yPtr, wsPtr, syncPtr, tiling, tiling.usedCoreNum, stream);
+            }
+        }
     }
     if (tiling.m > BIGM_MIN_M || (tiling.m >= BIGM_STRIDED_MIN_M && absIncx > SMALL_STRIDE_MAX)) {
         return gemv_batched_t_bigm_kernel_do(aPtr, xPtr, yPtr, tiling, tiling.usedCoreNum, stream);
     }
     return gemv_batched_t_kernel_do(aPtr, xPtr, yPtr, tiling, tiling.usedCoreNum, stream);
+}
+
+aclError LaunchOpTKernel(
+    aclblasHandle_t handle, uint8_t* aPtr, uint8_t* xPtr, uint8_t* yPtr, GemvBatchedTilingData& tiling, bool oddTightA,
+    uint64_t totalElems, aclrtStream stream)
+{
+    const uint64_t absIncx = AbsStrideU64(tiling.incx);
+    const uint64_t absIncy = AbsStrideU64(tiling.incy);
+    bool handled = false;
+    aclError ret = TryLaunchOpTSmall(aPtr, xPtr, yPtr, tiling, absIncx, absIncy, stream, handled);
+    if (handled) {
+        return ret;
+    }
+    ret = TryLaunchOpTFlatOrLargeM(aPtr, xPtr, yPtr, tiling, oddTightA, totalElems, absIncy, stream, handled);
+    if (handled) {
+        return ret;
+    }
+    return LaunchOpTBigMOrDefault(handle, aPtr, xPtr, yPtr, tiling, totalElems, absIncx, absIncy, stream);
 }
 
 template <typename TIn, typename TOut>
@@ -801,9 +1092,9 @@ aclblasStatus_t GemvBatchedImpl(
     const uint64_t totalElems =
         static_cast<uint64_t>(tiling.batchCount) * static_cast<uint64_t>(tiling.m) * static_cast<uint64_t>(tiling.n);
     const bool oddTightA = (static_cast<uint32_t>(lda) == tiling.m) && ((tiling.m % aElems) != 0U);
-    const aclError launchRet = isOpN ?
-                                   LaunchOpNKernel(aPtr, xPtr, yPtr, tiling, oddTightA, totalElems, handle->stream) :
-                                   LaunchOpTKernel(aPtr, xPtr, yPtr, tiling, oddTightA, totalElems, handle->stream);
+    const aclError launchRet =
+        isOpN ? LaunchOpNKernel(aPtr, xPtr, yPtr, tiling, oddTightA, totalElems, handle->stream) :
+                LaunchOpTKernel(handle, aPtr, xPtr, yPtr, tiling, oddTightA, totalElems, handle->stream);
     return CheckLaunchResult(launchRet, "kernel launch");
 }
 

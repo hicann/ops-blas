@@ -68,6 +68,7 @@ constexpr uint64_t ODD_LANE_MASK_U64 = 0xAAAAAAAAAAAAAAAAULL;
 // Shared I/O and strided-access thresholds.
 constexpr uint64_t SMALL_STRIDE_MIN_U64 = 2ULL;
 constexpr uint64_t SMALL_STRIDE_MAX_U64 = 16ULL;
+constexpr uint64_t SMALL_STRIDE_F16_RMW_MAX_U64 = 32ULL;
 constexpr int64_t SMALL_STRIDE_MAX_I64 = 16LL;
 constexpr uint32_t SMALL_STRIDE_STEP2 = 2U;
 constexpr uint32_t SMALL_STRIDE_MAX_CHUNK = 512U;
@@ -348,6 +349,34 @@ __aicore__ inline void FoldVecTo64(LocalTensor<float> dst64, LocalTensor<float> 
     }
     Add(dst64, vec, vec[VEC_F32_ELEMS], static_cast<int32_t>(VEC_F32_ELEMS));
     PipeBarrier<PIPE_V>();
+}
+
+__aicore__ __attribute__((always_inline)) inline void VaxpyPhaseAlignedF32Raw(
+    __ubuf__ float* dst, __ubuf__ float* src, float xv, uint32_t ph, uint32_t m)
+{
+    if ASCEND_IS_AIV {
+        constexpr uint64_t kMaskAll = 0xFFFFFFFFFFFFFFFFULL;
+        constexpr uint8_t kVecRepBlks = static_cast<uint8_t>(VEC_REPEAT_BLK_STRIDE);
+        const uint32_t endElem = ph + m;
+        const uint64_t loMask =
+            (endElem >= VEC_F32_ELEMS) ? (kMaskAll << ph) : (((1ULL << endElem) - 1ULL) & (kMaskAll << ph));
+        set_vector_mask(0ULL, loMask);
+        vaxpy(dst, src, xv, 1, 1, 1, kVecRepBlks, kVecRepBlks);
+
+        const uint32_t midReps = (endElem > VEC_F32_ELEMS) ? ((endElem - VEC_F32_ELEMS) / VEC_F32_ELEMS) : 0U;
+        if (midReps > 0U) {
+            set_vector_mask(0ULL, kMaskAll);
+            vaxpy(
+                dst + VEC_F32_ELEMS, src + VEC_F32_ELEMS, xv, static_cast<uint8_t>(midReps), 1, 1, kVecRepBlks,
+                kVecRepBlks);
+        }
+        const uint32_t tailStart = (1U + midReps) * VEC_F32_ELEMS;
+        if (endElem > tailStart) {
+            const uint32_t rem = endElem - tailStart;
+            set_vector_mask(0ULL, (1ULL << rem) - 1ULL);
+            vaxpy(dst + tailStart, src + tailStart, xv, 1, 1, 1, kVecRepBlks, kVecRepBlks);
+        }
+    }
 }
 
 } // namespace gemv_batched_arch22

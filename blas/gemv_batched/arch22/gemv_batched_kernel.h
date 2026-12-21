@@ -31,7 +31,19 @@ aclError gemv_batched_n_full_kernel_do(
     uint8_t* aArray, uint8_t* xArray, uint8_t* yArray, const GemvBatchedTilingData& tiling, uint32_t numBlocks,
     void* stream);
 
-aclError gemv_batched_n1_kernel_do(
+aclError gemv_batched_n_full_strided_y_kernel_do(
+    uint8_t* aArray, uint8_t* xArray, uint8_t* yArray, const GemvBatchedTilingData& tiling, uint32_t numBlocks,
+    void* stream);
+
+aclError gemv_batched_n_full_half64_kernel_do(
+    uint8_t* aArray, uint8_t* xArray, uint8_t* yArray, const GemvBatchedTilingData& tiling, uint32_t numBlocks,
+    void* stream);
+
+aclError gemv_batched_n_full_smally_kernel_do(
+    uint8_t* aArray, uint8_t* xArray, uint8_t* yArray, const GemvBatchedTilingData& tiling, uint32_t numBlocks,
+    void* stream);
+
+aclError gemv_batched_n1_tiny_kernel_do(
     uint8_t* aArray, uint8_t* xArray, uint8_t* yArray, const GemvBatchedTilingData& tiling, uint32_t numBlocks,
     void* stream);
 
@@ -40,6 +52,10 @@ aclError gemv_batched_n_smallm_kernel_do(
     void* stream);
 
 aclError gemv_batched_n_flat_kernel_do(
+    uint8_t* aArray, uint8_t* xArray, uint8_t* yArray, const GemvBatchedTilingData& tiling, uint32_t numBlocks,
+    void* stream);
+
+aclError gemv_batched_n_small_tight_1d_kernel_do(
     uint8_t* aArray, uint8_t* xArray, uint8_t* yArray, const GemvBatchedTilingData& tiling, uint32_t numBlocks,
     void* stream);
 
@@ -60,18 +76,18 @@ aclError gemv_batched_t_bigm_kernel_do(
     void* stream);
 
 aclError gemv_batched_t_bigm_pin_kernel_do(
-    uint8_t* aArray, uint8_t* xArray, uint8_t* yArray, const GemvBatchedTilingData& tiling, uint32_t numBlocks,
-    void* stream);
+    uint8_t* aArray, uint8_t* xArray, uint8_t* yArray, uint8_t* workspace, uint8_t* syncBuf,
+    const GemvBatchedTilingData& tiling, uint32_t numBlocks, void* stream);
 
 aclError gemv_batched_t_flat_kernel_do(
     uint8_t* aArray, uint8_t* xArray, uint8_t* yArray, const GemvBatchedTilingData& tiling, uint32_t numBlocks,
     void* stream);
 
-aclError gemv_batched_t_flat_single_kernel_do(
+aclError gemv_batched_t_flat_mid_kernel_do(
     uint8_t* aArray, uint8_t* xArray, uint8_t* yArray, const GemvBatchedTilingData& tiling, uint32_t numBlocks,
     void* stream);
 
-aclError gemv_batched_t_flat_mid_kernel_do(
+aclError gemv_batched_t_flat_mid_smally_kernel_do(
     uint8_t* aArray, uint8_t* xArray, uint8_t* yArray, const GemvBatchedTilingData& tiling, uint32_t numBlocks,
     void* stream);
 
@@ -80,6 +96,14 @@ aclError gemv_batched_t_smallm_kernel_do(
     void* stream);
 
 aclError gemv_batched_t_smalln_kernel_do(
+    uint8_t* aArray, uint8_t* xArray, uint8_t* yArray, const GemvBatchedTilingData& tiling, uint32_t numBlocks,
+    void* stream);
+
+aclError gemv_batched_t_smalln_1dx_kernel_do(
+    uint8_t* aArray, uint8_t* xArray, uint8_t* yArray, const GemvBatchedTilingData& tiling, uint32_t numBlocks,
+    void* stream);
+
+aclError gemv_batched_t_smalln_1dx_beta_kernel_do(
     uint8_t* aArray, uint8_t* xArray, uint8_t* yArray, const GemvBatchedTilingData& tiling, uint32_t numBlocks,
     void* stream);
 
@@ -95,9 +119,9 @@ aclError gemv_batched_t_largem_kernel_do(
     uint8_t* aArray, uint8_t* xArray, uint8_t* yArray, const GemvBatchedTilingData& tiling, uint32_t numBlocks,
     void* stream);
 
-aclError gemv_batched_t_bigm_flat_s_kernel_do(
-    uint8_t* aArray, uint8_t* xArray, uint8_t* yArray, const GemvBatchedTilingData& tiling, uint32_t numBlocks,
-    void* stream);
+aclError gemv_batched_t_bigm_fast_s_dual_raw_kernel_do(
+    uint8_t* aArray, uint8_t* xArray, uint8_t* yArray, uint8_t* workspace, uint8_t* syncBuf,
+    const GemvBatchedTilingData& tiling, uint32_t numBlocks, void* stream);
 
 aclError gemv_batched_hp_kernel_do(
     uint8_t* aArray, uint8_t* xArray, uint8_t* yArray, const GemvBatchedTilingData& tiling, uint32_t numBlocks,
