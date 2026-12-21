@@ -157,8 +157,10 @@ extern "C" __global__ __aicore__ void cgeam_kernel_impl(GM_ADDR a, GM_ADDR b, GM
     op.Process();
 }
 
-void cgeam_kernel_do(
+aclError cgeam_kernel_do(
     uint8_t* a, uint8_t* b, uint8_t* c, const CgeamTilingData& tiling, uint32_t numBlocks, void* stream)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     cgeam_kernel_impl<<<numBlocks, nullptr, stream>>>(a, b, c, tiling);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }

@@ -16,7 +16,8 @@
 #pragma once
 
 #include <cstdint>
+#include "acl/acl.h"
 #include "cgeam_tiling_data.h"
 
-void cgeam_kernel_do(
+aclError cgeam_kernel_do(
     uint8_t* a, uint8_t* b, uint8_t* c, const CgeamTilingData& tiling, uint32_t numBlocks, void* stream);

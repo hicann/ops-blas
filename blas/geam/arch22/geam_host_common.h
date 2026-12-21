@@ -232,9 +232,9 @@ inline aclblasStatus_t ExecuteGeamHost(
     uint8_t* gmC = reinterpret_cast<uint8_t*>(C);
     uint8_t* gmA = (A != nullptr) ? reinterpret_cast<uint8_t*>(const_cast<T*>(A)) : gmC;
     uint8_t* gmB = (B != nullptr) ? reinterpret_cast<uint8_t*>(const_cast<T*>(B)) : gmC;
-    launchFn(gmA, gmB, gmC, tiling, usedCoreNum, handle->stream);
-    if (aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL) != ACL_SUCCESS) {
-        OP_LOGE(opName, "Kernel launch failed");
+    const aclError launchErr = launchFn(gmA, gmB, gmC, tiling, usedCoreNum, handle->stream);
+    if (launchErr != ACL_SUCCESS) {
+        OP_LOGE(opName, "Kernel launch failed: %d", static_cast<int>(launchErr));
         return ACLBLAS_STATUS_EXECUTION_FAILED;
     }
     return ACLBLAS_STATUS_SUCCESS;
