@@ -258,6 +258,7 @@ static aclblasStatus_t LaunchCtrsmKernel(
     uint8_t *cubeTilingDevice = nullptr, *gemmWsDevice = nullptr, *sysWsDevice = nullptr;
 
     aclblasStatus_t status = ACLBLAS_STATUS_INTERNAL_ERROR;
+    bool kernelLaunched = false;
     do {
         // issue #1378: GetInstance 在非标准 SoC 或平台元数据未加载时可能返回空指针，
         // 直接解引用会 SIGSEGV；平台实例获取与判空前移到所有解引用点（GenerateCubeTiling、
@@ -287,17 +288,24 @@ static aclblasStatus_t LaunchCtrsmKernel(
 
         // master 上 LaunchCtrsmKernel 缺失 sysWsSize 计算导致无法编译，
         // 按 trsm_batched_host.cpp 同款实现补齐（lib API workspace 下限 16MiB）
-        if (AllocCtrsmWorkspaces(platformInst, td, effectiveBatch, &gemmWsDevice, &sysWsDevice) !=
-            ACLBLAS_STATUS_SUCCESS) {
+        status = AllocCtrsmWorkspaces(platformInst, td, effectiveBatch, &gemmWsDevice, &sysWsDevice);
+        if (status != ACLBLAS_STATUS_SUCCESS) {
             break;
         }
 
         ctrsm_batched_mix12_kernel_do(
             aArrayDevice, bArrayDevice, tilingDevice, cubeTilingDevice, gemmWsDevice, sysWsDevice, numBlocks, stream);
+        kernelLaunched = true;
         status =
             (aclrtSynchronizeStream(stream) == ACL_SUCCESS) ? ACLBLAS_STATUS_SUCCESS : ACLBLAS_STATUS_INTERNAL_ERROR;
     } while (0);
 
+    // If stream synchronization failed, only release the buffers after confirming the
+    // kernel is no longer running; otherwise keep them allocated to avoid use-after-free
+    // (issue #1895).
+    if (kernelLaunched && status != ACLBLAS_STATUS_SUCCESS && !IsKernelDoneAfterSyncFailure(stream)) {
+        return status;
+    }
     if (sysWsDevice != nullptr)
         aclrtFree(sysWsDevice);
     if (gemmWsDevice != nullptr)

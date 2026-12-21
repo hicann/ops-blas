@@ -68,6 +68,18 @@ inline aclblasStatus_t ValidateTrsmBatchedDims(
     return ACLBLAS_STATUS_SUCCESS;
 }
 
+// 流同步失败后，仅在流已完全结束或设备同步成功、确认核函数落定时才允许释放设备缓冲；
+// 否则滞留缓冲，避免释放仍在途访问显存的资源（issue #1895）。
+// 由 aclblasTrsmBatched 与 aclblasCtrsmBatched2 共用，避免两处重复代码块。
+inline bool IsKernelDoneAfterSyncFailure(aclrtStream stream)
+{
+    aclrtStreamStatus state = ACL_STREAM_STATUS_NOT_READY;
+    if (aclrtStreamQuery(stream, &state) == ACL_SUCCESS && state == ACL_STREAM_STATUS_COMPLETE) {
+        return true;
+    }
+    return aclrtSynchronizeDevice() == ACL_SUCCESS;
+}
+
 // API declarations for TrsmBatched
 #ifdef __cplusplus
 extern "C" {

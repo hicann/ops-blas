@@ -329,6 +329,11 @@ static aclblasStatus_t LaunchTrsmKernel(
         aArrayDevice, bArrayDevice, tilingDevice, cubeTilingDevice, gemmWsDevice, sysWsDevice, idDevice, numBlocks,
         stream);
     aclError syncRet = aclrtSynchronizeStream(stream);
+    // On sync failure, only release the buffers after confirming the kernel is no
+    // longer running; otherwise keep them allocated to avoid use-after-free (issue #1895).
+    if (syncRet != ACL_SUCCESS && !IsKernelDoneAfterSyncFailure(stream)) {
+        return ACLBLAS_STATUS_INTERNAL_ERROR;
+    }
 
     aclrtFree(idDevice);
     aclrtFree(sysWsDevice);
@@ -337,7 +342,6 @@ static aclblasStatus_t LaunchTrsmKernel(
     aclrtFree(bArrayDevice);
     aclrtFree(aArrayDevice);
     aclrtFree(tilingDevice);
-    CHECK_RET(syncRet == ACL_SUCCESS, return ACLBLAS_STATUS_INTERNAL_ERROR);
     return ACLBLAS_STATUS_SUCCESS;
 }
 
