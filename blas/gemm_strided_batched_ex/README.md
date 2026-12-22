@@ -24,9 +24,11 @@ C_i = alpha * op(A_i) * op(B_i) + beta * C_i, i = 0, 1, ..., batchCount - 1
 
 #### 产品支持情况
 
-- Ascend 950PR / Ascend 950DT：支持
-- Atlas A3 训练系列产品 / Atlas A3 推理系列产品：不支持
-- Atlas A2 训练系列产品 / Atlas A2 推理系列产品：不支持
+- Ascend 950PR / Ascend 950DT：支持（arch35）
+- Atlas A3 训练系列产品 / Atlas A3 推理系列产品：支持（arch22，Atlas 800T A3 等）
+- Atlas A2 训练系列产品 / Atlas A2 推理系列产品：支持（arch22，Atlas 800T A2 / 910B3 等）
+
+> arch22（A2/A3）实现位于 `blas/gemm_strided_batched_ex/arch22/`，使用 Ascend C 基础 API 与高层 Matmul（`lib/matmul_intf.h`）实现，不依赖 tensor_api。
 
 #### 函数原型
 
@@ -86,6 +88,24 @@ aclblasStatus_t aclblasGemmStridedBatchedEx(aclblasHandle_t handle, aclblasOpera
 - `INT8×INT8→INT32/FP32`采用INT32 Cube累加，要求`k <= 131071`。
 - FP16输入支持`ACLBLAS_GEMM_DEFAULT`和`ACLBLAS_GEMM_ALGO0`～`ACLBLAS_GEMM_ALGO7`；其他已支持类型仅支持`ACLBLAS_GEMM_DEFAULT`和`ACLBLAS_GEMM_ALGO0`。
 - 通用后处理所需workspace大小为`batchCount * m * n * sizeof(float)`字节；`ACLBLAS_GEMM_ALGO6`还需乘以内部`splitK`。workspace不足时返回`ACLBLAS_STATUS_ALLOC_FAILED`。
+
+#### arch22（Atlas A2/A3）支持面
+
+- **dtype / computeType（7 类组合）**：
+  - H16：`ACL_FLOAT16/ACL_FLOAT16/ACL_FLOAT16` + `COMPUTE_16F`（含 `_PEDANTIC`），FP16 标量
+  - H32：`ACL_FLOAT16/ACL_FLOAT16/ACL_FLOAT16|ACL_FLOAT` + `COMPUTE_32F`（含 `_PEDANTIC`/`_FAST_*`），FP32 标量
+  - B32：`ACL_BF16/ACL_BF16/ACL_BF16|ACL_FLOAT` + `COMPUTE_32F`（含变体），FP32 标量
+  - S32：`ACL_FLOAT/ACL_FLOAT/ACL_FLOAT` + `COMPUTE_32F`（含变体），FP32 标量
+  - I32：`ACL_INT8/ACL_INT8/ACL_INT32` + `COMPUTE_32I`（含 `_PEDANTIC`），INT32 标量
+  - I8F：`ACL_INT8/ACL_INT8/ACL_FLOAT` + `COMPUTE_32F`（含变体），FP32 标量
+  - C32：`ACL_COMPLEX64/ACL_COMPLEX64/ACL_COMPLEX64` + `COMPUTE_32F`（含变体），`aclblasComplex` 标量
+  - 其余组合（FP8、FP64、Complex-FP64、A/B 异构等）返回 `ACLBLAS_STATUS_NOT_SUPPORTED`
+- **algo**：`ACLBLAS_GEMM_DEFAULT`、`ACLBLAS_GEMM_ALGO0`；`ALGO1~ALGO7`/越界返回 `ACLBLAS_STATUS_NOT_SUPPORTED`
+- **执行路径与 workspace 口径**（arch22）：
+  - 32 对齐的真实 dtype 与 H16：**Cube 快路径**（无 packing，多核 M/N 切分，向量化 epilogue）；中间 product 使用 handle workspace，按 batch 分组，单组 ≤1 GiB；`alpha==1 && beta==0` 且 `Ctype==累加类型` 时 **Direct Output**，无需 workspace。
+  - 对齐 C32（`ldc==m`）：**复数 4 实数 GEMM + 向量化解交织 pack + 复数 epilogue**，使用 handle workspace（pack 平面 + 4 个 product 平面，按 batch 分组）。
+  - 非对齐形状与填充 `ldc` 的 C32：**纯 Vector 快路径**，workspace 为 0。
+  - 使用库 workspace 时若不足会通过 `EnsureDefaultWorkspace` 增长；用户 workspace 不足返回 `ACLBLAS_STATUS_ALLOC_FAILED`。
 
 #### 调用示例
 
