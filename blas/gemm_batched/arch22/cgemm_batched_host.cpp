@@ -778,8 +778,23 @@ extern "C" aclblasStatus_t aclblasCgemmBatched(
         return ACLBLAS_STATUS_SUCCESS; // quick return, no side effects
     }
 
+    // alpha/beta pointer location (issue #1938): both are host memory per the API contract;
+    // Device pointers must not be dereferenced on the host, so they are rejected with an
+    // explicit error code before the scalars are read below (same guard as sspr/sspmv/ssymm
+    // arch22).
+    bool alphaIsDevice = false;
+    bool betaIsDevice = false;
+    const aclblasStatus_t alphaLocSt = CheckPtrLocation(alpha, &alphaIsDevice);
+    CHECK_RET(alphaLocSt == ACLBLAS_STATUS_SUCCESS, OP_LOGE(OP_TAG, "alpha/beta pointer location query failed");
+              return alphaLocSt);
+    const aclblasStatus_t betaLocSt = CheckPtrLocation(beta, &betaIsDevice);
+    CHECK_RET(betaLocSt == ACLBLAS_STATUS_SUCCESS, OP_LOGE(OP_TAG, "alpha/beta pointer location query failed");
+              return betaLocSt);
+    CHECK_RET(!alphaIsDevice && !betaIsDevice, OP_LOGE(OP_TAG, "arch22 alpha/beta support host pointer only");
+              return ACLBLAS_STATUS_INVALID_VALUE);
+
     auto* h = reinterpret_cast<_aclblas_handle*>(handle);
-    const aclblasComplex alphaVal = *alpha; // host-memory scalars
+    const aclblasComplex alphaVal = *alpha; // host-memory scalars (location checked above)
     const aclblasComplex betaVal = *beta;
 
     if (k == 0 || IsComplexZero(alphaVal)) {

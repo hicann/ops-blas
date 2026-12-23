@@ -131,6 +131,41 @@ TEST_F(CgemmBatchedTest, NullHandle)
     EXPECT_EQ(static_cast<int>(ret), static_cast<int>(ACLBLAS_STATUS_HANDLE_IS_NULLPTR));
 }
 
+// issue #1938: alpha/beta are host memory per the API contract; Device pointers must be
+// rejected by the pointer-location check with an explicit error code before the scalars
+// are dereferenced on the host (same guard as sspr/sspmv/ssymm arch22). When rejected the
+// operator never reads the scalars, so the host-side A/B/C arrays are not dereferenced.
+TEST_F(CgemmBatchedTest, DeviceScalarsRejected)
+{
+    aclblasComplex dummy{0.0f, 0.0f};
+    const aclblasComplex* aArray[] = {&dummy};
+    const aclblasComplex* bArray[] = {&dummy};
+    aclblasComplex c = {1.0f, 2.0f};
+    aclblasComplex* cArray[] = {&c};
+    aclblasComplex alphaHost{1.0f, 0.0f};
+    aclblasComplex betaHost{0.0f, 0.0f};
+
+    void* dAlpha = nullptr;
+    void* dBeta = nullptr;
+    ASSERT_EQ(aclrtMalloc(&dAlpha, sizeof(aclblasComplex), ACL_MEM_MALLOC_HUGE_FIRST), ACL_SUCCESS);
+    ASSERT_EQ(aclrtMalloc(&dBeta, sizeof(aclblasComplex), ACL_MEM_MALLOC_HUGE_FIRST), ACL_SUCCESS);
+
+    // device alpha + host beta
+    aclblasStatus_t ret = aclblasCgemmBatched(
+        CgemmBatchedTest::handle_, ACLBLAS_OP_N, ACLBLAS_OP_N, 8, 8, 8, static_cast<const aclblasComplex*>(dAlpha),
+        aArray, 8, bArray, 8, &betaHost, cArray, 8, 1);
+    EXPECT_EQ(static_cast<int>(ret), static_cast<int>(ACLBLAS_STATUS_INVALID_VALUE));
+
+    // host alpha + device beta
+    ret = aclblasCgemmBatched(
+        CgemmBatchedTest::handle_, ACLBLAS_OP_N, ACLBLAS_OP_N, 8, 8, 8, &alphaHost, aArray, 8, bArray, 8,
+        static_cast<const aclblasComplex*>(dBeta), cArray, 8, 1);
+    EXPECT_EQ(static_cast<int>(ret), static_cast<int>(ACLBLAS_STATUS_INVALID_VALUE));
+
+    aclrtFree(dAlpha);
+    aclrtFree(dBeta);
+}
+
 TEST_F(CgemmBatchedTest, KZeroIgnoresNonFiniteAlpha)
 {
     aclblasComplex dummy{0.0f, 0.0f};
