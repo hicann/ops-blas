@@ -1605,6 +1605,27 @@ aclblasStatus_t ValidateDtypeAlgoAndScalars(
         OP_LOGE(OP_NAME, "alpha or beta is nullptr");
         return ACLBLAS_STATUS_INVALID_VALUE;
     }
+
+    // alpha/beta pointer location (issue #1936): both are host memory per the API contract
+    // (README); Device pointers must not be dereferenced on the host, so they are rejected
+    // before LoadScalars reads them (same guard as sspr/sspmv/ssymm arch22).
+    bool alphaIsDevice = false;
+    bool betaIsDevice = false;
+    const aclblasStatus_t alphaLocSt = CheckPtrLocation(alpha, &alphaIsDevice);
+    if (alphaLocSt != ACLBLAS_STATUS_SUCCESS) {
+        OP_LOGE(OP_NAME, "alpha/beta pointer location query failed, st=%d", static_cast<int>(alphaLocSt));
+        return alphaLocSt;
+    }
+    const aclblasStatus_t betaLocSt = CheckPtrLocation(beta, &betaIsDevice);
+    if (betaLocSt != ACLBLAS_STATUS_SUCCESS) {
+        OP_LOGE(OP_NAME, "alpha/beta pointer location query failed, st=%d", static_cast<int>(betaLocSt));
+        return betaLocSt;
+    }
+    if (alphaIsDevice || betaIsDevice) {
+        OP_LOGE(OP_NAME, "arch22 alpha/beta support host pointer only");
+        return ACLBLAS_STATUS_INVALID_VALUE;
+    }
+
     LoadScalars(ctx.p, alpha, beta);
     return ACLBLAS_STATUS_SUCCESS;
 }

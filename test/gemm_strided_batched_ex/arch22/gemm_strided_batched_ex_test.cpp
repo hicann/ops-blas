@@ -997,6 +997,47 @@ TEST_F(GemmStridedBatchedExTest, UnsupportedDtypeAndAlgo)
         ACLBLAS_STATUS_NOT_SUPPORTED);
 }
 
+// issue #1936：alpha/beta 按 API 契约为 Host 内存指针，Device 指针必须在 LoadScalars
+// 解引用前被指针位置校验拒绝并返回明确错误码（与 sspr/sspmv/ssymm arch22 口径一致）。
+// 覆盖 F16/I32/COMPLEX/F32 四类 scalarKind 分支与 beta 单侧 Device 指针场景；
+// 被拒绝时不会读取 A/B/C 指针，传 nullptr 即可。
+TEST_F(GemmStridedBatchedExTest, DeviceScalarsRejected)
+{
+    void* dAlpha = nullptr;
+    void* dBeta = nullptr;
+    ASSERT_EQ(aclrtMalloc(&dAlpha, sizeof(float), ACL_MEM_MALLOC_HUGE_FIRST), ACL_SUCCESS);
+    ASSERT_EQ(aclrtMalloc(&dBeta, sizeof(float), ACL_MEM_MALLOC_HUGE_FIRST), ACL_SUCCESS);
+
+    // F16 scalar kind (FP16 A/B/C, COMPUTE_16F)
+    EXPECT_EQ(
+        static_cast<int>(aclblasGemmStridedBatchedEx(
+            handle_, ACLBLAS_OP_N, ACLBLAS_OP_N, 4, 4, 4, dAlpha, nullptr, ACL_FLOAT16, 4, 16, nullptr, ACL_FLOAT16, 4,
+            16, dBeta, nullptr, ACL_FLOAT16, 4, 16, 1, ACLBLAS_COMPUTE_16F, ACLBLAS_GEMM_DEFAULT)),
+        static_cast<int>(ACLBLAS_STATUS_INVALID_VALUE));
+    // I32 scalar kind (INT8 A/B, INT32 C, COMPUTE_32I)
+    EXPECT_EQ(
+        static_cast<int>(aclblasGemmStridedBatchedEx(
+            handle_, ACLBLAS_OP_N, ACLBLAS_OP_N, 4, 4, 4, dAlpha, nullptr, ACL_INT8, 4, 16, nullptr, ACL_INT8, 4, 16,
+            dBeta, nullptr, ACL_INT32, 4, 16, 1, ACLBLAS_COMPUTE_32I, ACLBLAS_GEMM_DEFAULT)),
+        static_cast<int>(ACLBLAS_STATUS_INVALID_VALUE));
+    // COMPLEX scalar kind (COMPLEX64 A/B/C, COMPUTE_32F)
+    EXPECT_EQ(
+        static_cast<int>(aclblasGemmStridedBatchedEx(
+            handle_, ACLBLAS_OP_N, ACLBLAS_OP_N, 4, 4, 4, dAlpha, nullptr, ACL_COMPLEX64, 4, 64, nullptr, ACL_COMPLEX64,
+            4, 64, dBeta, nullptr, ACL_COMPLEX64, 4, 64, 1, ACLBLAS_COMPUTE_32F, ACLBLAS_GEMM_DEFAULT)),
+        static_cast<int>(ACLBLAS_STATUS_INVALID_VALUE));
+    // default F32 scalar kind (FP32 A/B/C, COMPUTE_32F) with a Device beta only
+    float alphaHost = 1.0f;
+    EXPECT_EQ(
+        static_cast<int>(aclblasGemmStridedBatchedEx(
+            handle_, ACLBLAS_OP_N, ACLBLAS_OP_N, 4, 4, 4, &alphaHost, nullptr, ACL_FLOAT, 4, 16, nullptr, ACL_FLOAT, 4,
+            16, dBeta, nullptr, ACL_FLOAT, 4, 16, 1, ACLBLAS_COMPUTE_32F, ACLBLAS_GEMM_DEFAULT)),
+        static_cast<int>(ACLBLAS_STATUS_INVALID_VALUE));
+
+    aclrtFree(dAlpha);
+    aclrtFree(dBeta);
+}
+
 INSTANTIATE_TEST_SUITE_P(
     GemmStridedBatchedEx, GemmStridedBatchedExTest, ::testing::ValuesIn(LoadCases()),
     PrintCaseInfoString<GemmStridedBatchedExParam22>);
