@@ -44,9 +44,15 @@ def parse_timings(log_path):
 def compare_timings(log_path, baseline_path, out_path):
     timed = parse_timings(log_path)
     rows = []
+    seen = set()
     with baseline_path.open(encoding="utf-8", newline="") as src:
-        for index, baseline in enumerate(csv.DictReader(src), 1001):
-            name = f"TC_PF_{index}"
+        for row_number, baseline in enumerate(csv.DictReader(src), 2):
+            name = baseline.get("case_name", f"TC_PF_{1001 + len(rows)}")
+            if not name or not name.strip():
+                raise ValueError(f"Empty GPU baseline case_name at row {row_number}")
+            if name in seen:
+                raise ValueError(f"Duplicate GPU baseline for {name}")
+            seen.add(name)
             if name not in timed:
                 raise ValueError(f"Missing timing record for {name}")
             n, incx, samples, npu = timed[name]
@@ -69,7 +75,7 @@ def compare_timings(log_path, baseline_path, out_path):
             )
     if not rows:
         raise ValueError("Baseline CSV contains no rows")
-    unmatched = sorted(timed.keys() - {row["case_name"] for row in rows})
+    unmatched = sorted(timed.keys() - seen)
     if unmatched:
         raise ValueError(f"Missing GPU baseline for: {', '.join(unmatched)}")
     with out_path.open("w", encoding="utf-8", newline="") as dst:

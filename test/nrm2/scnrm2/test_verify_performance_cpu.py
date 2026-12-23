@@ -80,6 +80,38 @@ class BaselineValidationTest(unittest.TestCase):
             )
         return self.path
 
+    def test_pairs_named_baselines_after_reordering(self):
+        path = self.write_baseline({0: "0.01", 1: "1.0"})
+        lines = path.read_text(encoding="utf-8").splitlines()
+        lines[1], lines[2] = lines[2], lines[1]
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        rows = verifier.load_baseline(path)
+        self.assertEqual([row["gpu_ms"] for row in rows[:2]], ["0.01", "1.0"])
+
+        path.write_text("\n".join(lines[:3]) + "\n", encoding="utf-8")
+        log = path.with_name("timings.log")
+        log.write_text(
+            "[STRICT_PERF] case=TC_PF_1001 n=4 incx=1 samples=100 average_us=1000\n"
+            "[STRICT_PERF] case=TC_PF_1002 n=8 incx=1 samples=100 average_us=10\n",
+            encoding="utf-8",
+        )
+        result = strict_compare.compare_timings(log, path, path.with_name("report.csv"))
+        verdicts = {row["case_name"]: row["verdict"] for row in result}
+        self.assertEqual(verdicts, {"TC_PF_1001": "FAIL", "TC_PF_1002": "PASS"})
+
+    def test_rejects_invalid_baseline_names(self):
+        for invalid in ("", "TC_PF_1002", "TC_PF_unknown"):
+            with self.subTest(name=invalid):
+                path = self.write_baseline()
+                text = path.read_text(encoding="utf-8").replace("TC_PF_1001", invalid)
+                path.write_text(text, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    verifier.load_baseline(path)
+
+    def test_preserves_positional_baseline_without_case_name(self):
+        self.path.write_text("gpu_ms\n" + "0.1\n" * len(self.cases), encoding="utf-8")
+        self.assertEqual(len(verifier.load_baseline(self.path)), len(self.cases))
+
     def timings(self):
         return {
             case["case_name"]: {

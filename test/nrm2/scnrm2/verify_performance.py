@@ -90,6 +90,20 @@ def load_baseline(path):
             f"baseline {path} requires finite positive gpu_ms convertible to microseconds "
             f"at row indexes {invalid[:5]}"
         )
+    if "case_name" in rows[0]:
+        by_name = {}
+        for row_number, row in enumerate(rows, 2):
+            name = row["case_name"]
+            if not name or not name.strip():
+                raise ValueError(f"Empty GPU baseline case_name at row {row_number}")
+            if name in by_name:
+                raise ValueError(f"Duplicate GPU baseline for {name}")
+            by_name[name] = row
+        expected = [f"TC_PF_{1001 + index}" for index in range(EXPECTED_CASES)]
+        missing = [name for name in expected if name not in by_name]
+        if missing:
+            raise ValueError(f"Missing GPU baseline for {missing[:5]}")
+        return [by_name[name] for name in expected]
     return rows
 
 
