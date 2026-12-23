@@ -236,11 +236,14 @@ aclblasStatus_t aclblasCgerc(
     float alphaImag = alpha->imag;
 
     // issue #716/#1113: 核数动态查询（对照 ctrmv_host.cpp 口径），不再硬编码 8；
-    // 0 值回退对齐 sspr2_host.cpp 先例，DEFAULT_VECTOR_NUM 钳位在 CalCgercTilingData 内生效
+    // 0 值回退对齐 sspr2_host.cpp 先例，并钳位到 DEFAULT_VECTOR_NUM 以同时约束 tiling 与 launch 核数
     uint32_t numBlocks = GetAivCoreCount();
     if (numBlocks == 0) {
         OP_LOGW("aclblasCgerc", "GetAivCoreCount returned 0, fallback to 1 core");
         numBlocks = 1;
+    }
+    if (numBlocks > DEFAULT_VECTOR_NUM) {
+        numBlocks = DEFAULT_VECTOR_NUM;
     }
 
     CgercTilingData tiling = CalCgercTilingData(m, n, alphaReal, alphaImag, numBlocks, incx, incy, lda);
