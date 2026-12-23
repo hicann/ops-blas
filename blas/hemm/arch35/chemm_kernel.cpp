@@ -1143,14 +1143,16 @@ __simt_callee__ __aicore__ inline void ChemmQueueGeneralFallback(
 {
     constexpr uint32_t left = LEFT;
     constexpr uint32_t upper = UPPER;
+    const int64_t k = (left != 0U) ? m : n;
+    const bool narrow = lda * k <= 0x3fffffff && ldb * n <= 0x3fffffff && ldc * n <= 0x3fffffff;
     for (uint64_t i = threadIdx.x; i < count; i += 512) {
         const int64_t pos = static_cast<int64_t>(local[64 + i]);
-        if (*bounded != 0) {
+        if (*bounded != 0 && narrow) {
             ChemmOrderedElementExpanded<int32_t, false, true>(
                 a, b, c, nullptr, static_cast<int32_t>(m), static_cast<int32_t>(n), static_cast<int32_t>(lda),
                 static_cast<int32_t>(ldb), static_cast<int32_t>(ldc), ar, ai, br, bi, left, upper,
                 static_cast<int32_t>(pos));
-        } else if (lda * (left ? m : n) <= 0x3fffffff && ldb * n <= 0x3fffffff && ldc * n <= 0x3fffffff) {
+        } else if (narrow) {
             ChemmOrderedElement<int32_t, false>(
                 a, b, c, nullptr, static_cast<int32_t>(m), static_cast<int32_t>(n), static_cast<int32_t>(lda),
                 static_cast<int32_t>(ldb), static_cast<int32_t>(ldc), ar, ai, br, bi, left, upper,
@@ -1199,7 +1201,9 @@ __global__ __aicore__ void chemm_queue_fallback_kernel(
     GM_ADDR a, GM_ADDR b, GM_ADDR c, GM_ADDR queue, uint64_t capacity, ChemmTiling t, GM_ADDR bounded, GM_ADDR packed)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
-    const bool unit = t.ar == 1.f && __builtin_bit_cast(uint32_t, t.ai) == 0 &&
+    const int64_t k = (LEFT != 0U) ? t.m : t.n;
+    const bool narrow = t.lda * k <= 0x3fffffff && t.ldb * t.n <= 0x3fffffff && t.ldc * t.n <= 0x3fffffff;
+    const bool unit = narrow && t.ar == 1.f && __builtin_bit_cast(uint32_t, t.ai) == 0 &&
                       __builtin_bit_cast(uint32_t, t.br) == 0 && __builtin_bit_cast(uint32_t, t.bi) == 0;
     if (unit) {
         AscendC::Simt::VF_CALL<ChemmQueueFallback<LEFT, UPPER, true>>(
