@@ -37,7 +37,7 @@ echo "Version=${ops_blas_version}" > "${gen_file_dir}/version.info"
 
 # custom_opp_compiler_version: 从 Ascend compiler 读取
 if [ -f "${ascend_install_dir}/compiler/version.info" ]; then
-  # grep 无匹配时经 pipefail 会使脚本退出，|| true 保持"提取不到则留空"的现状语义
-  compiler_version=$(grep "Version" -w "${ascend_install_dir}/compiler/version.info" | awk -F = '{print $2}' || true)
+  # Read the Version key once and keep the existing empty value if it is absent.
+  compiler_version=$(awk '/^Version=/ { sub(/^Version=/, ""); sub(/\r$/, ""); print; exit }' "${ascend_install_dir}/compiler/version.info" || true)
   echo "custom_opp_compiler_version=${compiler_version}" >> "${gen_file_dir}/version.info"
 fi
