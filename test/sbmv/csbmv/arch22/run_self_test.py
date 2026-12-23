@@ -43,7 +43,7 @@ LOGGER = logging.getLogger(__name__)
 
 
 def read_cases(csv_path: Path):
-    with csv_path.open(newline="", encoding="utf-8") as stream:
+    with csv_path.open(newline="", encoding="utf-8-sig") as stream:
         reader = csv.DictReader(stream)
         missing = REQUIRED_COLUMNS.difference(reader.fieldnames or [])
         if missing:
