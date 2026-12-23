@@ -313,7 +313,10 @@ def run_pending_batches(remaining, args, hashes):
             group = sorted(batch, key=lambda item: item[0]["case_name"])
             folder = make_batch_folder(args.output, group)
             event = threading.Event()
-            jobs.append(pool.submit(collect, group, args, folder, event, hashes))
+            job = pool.submit(collect, group, args, folder, event, hashes)
+            # Startup can fail before the profiler signals that the device is free.
+            job.add_done_callback(lambda _, ready=event: ready.set())
+            jobs.append(job)
             event.wait()
             check_done_jobs(jobs)
         for job in jobs:
