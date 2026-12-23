@@ -96,10 +96,15 @@ def read_records(output, expected):
     for line in log.splitlines():
         if line.startswith("[CASE] "):
             fields = dict(re.findall(r"(\w+)=([^\s]+)", line))
+            if fields["case"] in params:
+                raise RuntimeError("Duplicate case record: " + fields["case"])
             params[fields["case"]] = fields
         elif line == "[ACCURACY]" or line.startswith("[ACCURACY] "):
             name, part, fields = parse_component(line, expected_params)
-            metrics.setdefault(name, {})[part] = fields
+            parts = metrics.setdefault(name, {})
+            if part in parts:
+                raise RuntimeError(f"Duplicate accuracy record: {name} {part}")
+            parts[part] = fields
     if set(params) != expected_params:
         raise RuntimeError("Missing case parameter records")
     validate_components(params, metrics)

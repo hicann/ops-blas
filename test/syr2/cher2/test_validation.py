@@ -80,6 +80,14 @@ class AccuracyRecordTest(unittest.TestCase):
             f"[ACCURACY] case=TC_L0_001 part=imag {imag}\n"
         )
 
+    def test_duplicate_records(self):
+        case = "[CASE] case=TC_L0_001 n=4 alpha_real=1 alpha_imag=0 expected=0\n"
+        real = f"[ACCURACY] case=TC_L0_001 part=real {self.metrics}\n"
+        imag = f"[ACCURACY] case=TC_L0_001 part=imag {self.metrics}\n"
+        for duplicate in (case, real, imag):
+            with self.subTest(duplicate=duplicate), self.assertRaisesRegex(RuntimeError, "Duplicate.*TC_L0_001"):
+                self.read_log(case + real + imag + duplicate)
+
     def test_missing_component_line(self):
         case = "[CASE] case=TC_L0_001 n=4 alpha_real=1 alpha_imag=0 expected=0\n"
         message = "Missing real/imaginary.*TC_L0_001"
