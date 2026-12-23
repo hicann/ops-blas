@@ -604,12 +604,12 @@ if [ "${RUN_TEST}" == "ON" ]; then
         if [ "${n_shards}" -gt "${base}" ]; then
             n_shards=${base}
         fi
-        local per=$(( (base + n_shards - 1) / n_shards ))
         rm -rf "${BUILD_DIR}/shard_status" && mkdir -p "${BUILD_DIR}/shard_status"
 
         for ((i=0; i<n_shards; i++)); do
-            local slice=("${shard_ops[@]:i*per:per}")
-            [ ${#slice[@]} -eq 0 ] && continue
+            local start=$(( i * base / n_shards ))
+            local end=$(( (i + 1) * base / n_shards ))
+            local slice=("${shard_ops[@]:start:end-start}")
             (
                 for op in "${slice[@]}"; do
                     echo ""
