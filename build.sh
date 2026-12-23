@@ -451,7 +451,11 @@ if [ -n "${CHEMV_NETLIB_CONFIG:-}" ]; then
     CHEMV_CMAKE_OPTIONS+=("-DCHEMV_NETLIB_CONFIG=$(realpath "${CHEMV_NETLIB_CONFIG}")")
 fi
 cmake -S "${BASE_PATH}" -B "${BUILD_DIR}" "${CMAKE_OPTIONS[@]}" "${CHEMV_CMAKE_OPTIONS[@]}"
-cmake --build "${BUILD_DIR}" -j
+if [ -n "${CMAKE_BUILD_PARALLEL_LEVEL:-}" ]; then
+    cmake --build "${BUILD_DIR}"
+else
+    cmake --build "${BUILD_DIR}" -j
+fi
 if [ "${ENABLE_PACKAGE}" == "TRUE" ]; then
     cmake --build "${BUILD_DIR}" --target package
 else
