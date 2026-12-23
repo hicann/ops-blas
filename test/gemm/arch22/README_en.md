@@ -1,18 +1,18 @@
-# Testing GEMM on Atlas A2/A3
+# Atlas A2/A3 GEMM Self-Test
 
 [简体中文](README.md)
 
-Install the CANN, GTest, and CBLAS dependencies required by the repository, then run the following command from its root directory. The example targets an Ascend 910B3. For an Ascend 910_9382 on Atlas A3, use `--soc=ascend910_9382`.
+After installing the CANN, GTest, and CBLAS required by the repository, run from the repository root directory. The example uses Ascend 910B3, and the Ascend 910_9382 of A3 uses `--soc=ascend910_9382`.
 
 ```bash
 bash build.sh --soc=ascend910b3 --ops=sgemm,cgemm,hgemm --run --device=0
 ```
 
-The default run includes the repository's SGEMM and CGEMM regression tests and 18 small cases. These cases cover transposition, conjugation, padded leading dimensions, a zero reduction dimension, zero output dimensions, and argument validation across the three APIs. CGEMM also tests scalars in host and device memory. For numerical checks, CBLAS accumulates the reference result in double precision before rounding to the output type. The tests check real values, both components of complex values, column padding, and buffer boundaries.
+By default, it runs the repository's built-in SGEMM and CGEMM regressions and 18 small cases. The small cases cover the transposition, conjugation, non-compact leading dimensions, zero reduction, zero output dimensions, and parameter validation of the three APIs. CGEMM tests cover Host and Device scalars. Numerical cases use CBLAS to accumulate in double precision and then round to the output type, checking each component of real numbers or complex numbers, column padding, and buffer boundaries.
 
-## Running the community test cases
+## Replaying Community Cases
 
-The community task archive contains 1,000 accuracy cases and 200 performance cases across the three operators. The commands below download and verify the archive, build each operator's test target separately, and run its original CSV. SGEMM registers 401 cases, CGEMM 400, and HGEMM 399. [Download the community task archive](https://www.hiascend.com/p/resource/202611/65f1c7ed628f416ebbb68e9dc9595ce0.zip)
+The community attachments contain three types totaling 1,000 accuracy cases and 200 performance cases. The following example downloads and verifies the public attachment, builds the three single-operator test targets separately, and then replays the original CSVs one by one. SGEMM registers 401 cases, CGEMM 400, and HGEMM 399. [Ascend community task attachment](https://www.hiascend.com/p/resource/202611/65f1c7ed628f416ebbb68e9dc9595ce0.zip)
 
 ```bash
 set -e
@@ -32,4 +32,4 @@ for op in sgemm cgemm hgemm; do
 done
 ```
 
-For a single-operator build, a CSV without a `func` column uses the target's operator type. When multiple operators share a test executable, set `func` to `sgemm`, `cgemm`, or `hgemm` on each row of a mixed CSV. If that column is absent, the shared executable defaults to `sgemm`.
+Single-operator builds read the CSV lacking the `func` column by the target type. When multiple operators share one test binary, please fill in `sgemm`, `cgemm`, or `hgemm` row by row in the `func` column of the mixed cases; when that column is omitted, the repository's original `sgemm` default is used.
