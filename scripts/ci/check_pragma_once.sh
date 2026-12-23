@@ -58,6 +58,40 @@ if [ ! -f "$pr_filelist" ]; then
     exit 1
 fi
 
+# Treat comments as whitespace, including block comments spanning multiple lines.
+has_pragma_once() {
+    # Octal \047 represents a single quote inside the shell-quoted awk program.
+    # Match numeric separators before treating quotes as character delimiters.
+    awk '
+        {
+            code = ""
+            while (length($0)) {
+                if (in_block) {
+                    end = index($0, "*/")
+                    if (!end) break
+                    $0 = substr($0, end + 2)
+                    in_block = 0
+                } else if (match($0, /"([^"\\]|\\.)*"|[[:xdigit:]]+(\047[[:xdigit:]]+)+|\047([^\047\\]|\\.)+\047|\/\/|\/\*/)) {
+                    code = code substr($0, 1, RSTART - 1)
+                    token = substr($0, RSTART, RLENGTH)
+                    if (token == "//") break
+                    in_block = (token == "/*")
+                    code = code (in_block ? " " : token)
+                    $0 = substr($0, RSTART + RLENGTH)
+                } else {
+                    code = code $0
+                    break
+                }
+            }
+            if (code ~ /^[[:blank:]]*#[[:blank:]]*pragma[[:blank:]]+once([[:space:]]|$)/) {
+                found = 1
+                exit
+            }
+        }
+        END { exit !found }
+    ' "$1"
+}
+
 failed=0
 checked=0
 
@@ -90,7 +124,7 @@ while IFS= read -r filepath || [ -n "$filepath" ]; do
     checked=$((checked + 1))
 
     # 检查是否使用 #pragma once
-    if grep -Eq '^[[:blank:]]*#[[:blank:]]*pragma[[:blank:]]+once([[:blank:]]|/[/*]|[[:space:]]?$)' "$filepath"; then
+    if has_pragma_once "$filepath"; then
         continue
     fi
 
