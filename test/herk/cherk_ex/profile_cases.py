@@ -261,6 +261,8 @@ def load_case_pairs(args):
         raise ValueError("Expected both 200-row official performance lists and a batch size of 1–16")
     pairs = {}
     for row, base in zip(cases, gpu):
+        if row["case_name"] in pairs:
+            raise ValueError("Duplicate performance case " + row["case_name"])
         if is_baseline_mismatch(row, base):
             raise ValueError("Mismatched baseline " + row["case_name"])
         pairs[row["case_name"]] = (row, base)
