@@ -7,6 +7,7 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 """Run the complete installer only against private real package directories."""
 
+import os
 import shutil
 import stat
 import subprocess
@@ -71,6 +72,8 @@ def create_package(tmp_path, scenario):
         ]
         compiled = subprocess.run(command, capture_output=True, text=True, check=False)
         assert compiled.returncode == 0, compiled.stdout + compiled.stderr
+        for name in ("libops_blas.so", "libops_blasLt.so"):
+            shutil.copyfile(libraries / "libops_blas_fixture.so", libraries / name)
     return script, libraries, header
 
 
@@ -116,18 +119,8 @@ def assert_install_result(run, scenario, fixture):
         )
 
 
-@pytest.mark.parametrize("missing", ["all", "cann_ops_blasLt.h"])
-def test_missing_public_header_is_rejected_before_install(tmp_path, missing):
-    script, _, _ = create_package(tmp_path, "missing_library")
-    include = script.parents[3] / "include"
-    if missing == "all":
-        names = ["cann_ops_blas.h", "cann_ops_blasLt.h", "cann_ops_blas_common.h"]
-    else:
-        names = [missing]
-    for name in names:
-        (include / name).unlink()
-    prefix = tmp_path / "destination"
-    run = subprocess.run(
+def run_installer(script, prefix):
+    return subprocess.run(
         [
             command_path("bash"),
             str(script),
@@ -139,6 +132,20 @@ def test_missing_public_header_is_rejected_before_install(tmp_path, missing):
         text=True,
         check=False,
     )
+
+
+@pytest.mark.parametrize("missing", ["all", "cann_ops_blasLt.h"])
+def test_missing_public_header_is_rejected_before_install(tmp_path, missing):
+    script, _, _ = create_package(tmp_path, "missing_library")
+    include = script.parents[3] / "include"
+    if missing == "all":
+        names = ["cann_ops_blas.h", "cann_ops_blasLt.h", "cann_ops_blas_common.h"]
+    else:
+        names = [missing]
+    for name in names:
+        (include / name).unlink()
+    prefix = tmp_path / "destination"
+    run = run_installer(script, prefix)
     output = run.stdout + run.stderr
     assert run.returncode == 1, output
     assert f"missing required header {names[0]}" in output
@@ -159,18 +166,35 @@ def test_complete_install_cli_restores_owner_permission_on_every_exit(
         libraries=libraries,
         header=header,
     )
-    command = [
-        command_path("bash"),
-        str(script),
-        "--install",
-        "--quiet",
-        f"--install-path={prefix}",
-    ]
     try:
-        run = subprocess.run(command, capture_output=True, text=True, check=False)
+        run = run_installer(script, prefix)
         assert_install_result(run, scenario, fixture)
     finally:
         # Writable modes are restored only on this test's own private directories
         # so pytest can remove artifacts even when the original baseline fails.
         for directory in directories:
             directory.chmod(0o700)
+
+
+@pytest.mark.parametrize("name", ["libops_blas.so", "libops_blasLt.so"])
+@pytest.mark.parametrize("invalid", ["missing", "symlink", "empty", "unreadable"])
+def test_invalid_required_library_is_rejected_before_install(tmp_path, name, invalid):
+    script, libraries, _ = create_package(tmp_path, "success")
+    library = libraries / name
+    if invalid == "symlink":
+        outside = tmp_path / "outside.so"
+        library.rename(outside)
+        library.symlink_to(outside)
+    elif invalid == "empty":
+        library.write_bytes(b"")
+    elif invalid == "unreadable":
+        library.chmod(0)
+        if os.access(library, os.R_OK):
+            pytest.skip("Current user can read mode 000 files")
+    else:
+        library.unlink()
+    prefix = tmp_path / "destination"
+    run = run_installer(script, prefix)
+    assert run.returncode == 1
+    assert name in run.stdout + run.stderr
+    assert not (prefix / "cann").exists()

@@ -201,6 +201,19 @@ do_install() {
     fi
   done
 
+  local library path
+  for library in libops_blas.so libops_blasLt.so; do
+    path="${src_lib64}/${library}"
+    if [ ! -f "${path}" ]; then
+      logandprint "[ERROR]: ERR_NO:${FILE_NOT_EXIST}; Run package is missing required library ${library}."
+      exit 1
+    fi
+    if [ -L "${path}" ] || [ ! -s "${path}" ] || [ ! -r "${path}" ]; then
+      logandprint "[ERROR]: ERR_NO:${PARAM_INVALID}; Invalid required library ${library}. Check for symlinks, empty files and read access."
+      exit 1
+    fi
+  done
+
   if [ "${IS_QUIET}" != "y" ]; then
     logandprint "[INFO]: Installing ops_blas to ${target_dir}"
     logandprint "[INFO]: Continue? [y/n]"
