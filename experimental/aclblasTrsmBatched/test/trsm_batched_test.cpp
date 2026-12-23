@@ -56,7 +56,7 @@
         }                                                                                \
     } while (0)
 
-// 为每个 batch 分配 host/device 内存、从 .bin 读取 A/B 并拷贝到 device
+// 为每个 batch 分配 host/device 内存，全部 .bin 读取成功后再拷贝到 device
 static int LoadInputs(
     int32_t batchCount, size_t sizeA, size_t sizeB, std::vector<uint8_t*>& hostA, std::vector<uint8_t*>& hostB,
     std::vector<float*>& devA, std::vector<float*>& devB)
@@ -65,13 +65,21 @@ static int LoadInputs(
         CHECK_ACL(aclrtMallocHost((void**)&hostA[i], sizeA));
         CHECK_ACL(aclrtMalloc((void**)&devA[i], sizeA, ACL_MEM_MALLOC_HUGE_FIRST));
         std::string fnameA = "input/input_a_" + std::to_string(i) + ".bin";
-        ReadFile(fnameA, sizeA, hostA[i], sizeA);
-        CHECK_ACL(aclrtMemcpy(devA[i], sizeA, hostA[i], sizeA, ACL_MEMCPY_HOST_TO_DEVICE));
+        if (!ReadFile(fnameA, sizeA, hostA[i], sizeA)) {
+            printf("[ERROR] ReadFile failed: %s at %s:%d\n", fnameA.c_str(), __FILE__, __LINE__);
+            return -1;
+        }
 
         CHECK_ACL(aclrtMallocHost((void**)&hostB[i], sizeB));
         CHECK_ACL(aclrtMalloc((void**)&devB[i], sizeB, ACL_MEM_MALLOC_HUGE_FIRST));
         std::string fnameB = "input/input_b_" + std::to_string(i) + ".bin";
-        ReadFile(fnameB, sizeB, hostB[i], sizeB);
+        if (!ReadFile(fnameB, sizeB, hostB[i], sizeB)) {
+            printf("[ERROR] ReadFile failed: %s at %s:%d\n", fnameB.c_str(), __FILE__, __LINE__);
+            return -1;
+        }
+    }
+    for (int32_t i = 0; i < batchCount; i++) {
+        CHECK_ACL(aclrtMemcpy(devA[i], sizeA, hostA[i], sizeA, ACL_MEMCPY_HOST_TO_DEVICE));
         CHECK_ACL(aclrtMemcpy(devB[i], sizeB, hostB[i], sizeB, ACL_MEMCPY_HOST_TO_DEVICE));
     }
     return 0;
@@ -146,7 +154,7 @@ static void FreeTrsmCaseBuffers(
     FreeBatchPtrs(devB, hostB);
 }
 
-// 普通用例（期望成功且 alpha!=0）的输入加载：分配 host/device 内存、读取 .bin 并拷贝到 device
+// 普通用例（期望成功且 alpha!=0）的输入加载：分配 host/device 内存，全部 .bin 读取成功后再拷贝到 device
 // 失败时不做内部释放，由调用方统一走 FreeTrsmCaseBuffers（未分配的指针保持 nullptr，跳过）
 static bool LoadTrsmCaseBuffers(
     const CfgCase& c, size_t sizeA, size_t sizeB, std::vector<uint8_t*>& hostA, std::vector<uint8_t*>& hostB,
@@ -162,13 +170,21 @@ static bool LoadTrsmCaseBuffers(
             return false;
         }
         std::string fnA = c.tag + "/input_a_" + std::to_string(i) + ".bin";
-        ReadFile(fnA, sizeA, hostA[i], sizeA);
+        if (!ReadFile(fnA, sizeA, hostA[i], sizeA)) {
+            printf("[ERROR] ReadFile failed: %s at %s:%d\n", fnA.c_str(), __FILE__, __LINE__);
+            return false;
+        }
+        std::string fnB = c.tag + "/input_b_" + std::to_string(i) + ".bin";
+        if (!ReadFile(fnB, sizeB, hostB[i], sizeB)) {
+            printf("[ERROR] ReadFile failed: %s at %s:%d\n", fnB.c_str(), __FILE__, __LINE__);
+            return false;
+        }
+    }
+    for (int32_t i = 0; i < c.batch; i++) {
         if (aclrtMemcpy(devA[i], sizeA, hostA[i], sizeA, ACL_MEMCPY_HOST_TO_DEVICE) != ACL_SUCCESS) {
             printf("[ERROR] aclrtMemcpy failed at %s:%d\n", __FILE__, __LINE__);
             return false;
         }
-        std::string fnB = c.tag + "/input_b_" + std::to_string(i) + ".bin";
-        ReadFile(fnB, sizeB, hostB[i], sizeB);
         if (aclrtMemcpy(devB[i], sizeB, hostB[i], sizeB, ACL_MEMCPY_HOST_TO_DEVICE) != ACL_SUCCESS) {
             printf("[ERROR] aclrtMemcpy failed at %s:%d\n", __FILE__, __LINE__);
             return false;
@@ -333,8 +349,13 @@ int32_t main(int32_t argc, char* argv[])
         }
     } else {
         int loadRet = LoadInputs(a.batchCount, a.sizeA, a.sizeB, hostA, hostB, devA, devB);
-        if (loadRet != 0)
+        if (loadRet != 0) {
+            FreeTrsmCaseBuffers(hostA, devA, hostB, devB);
+            aclrtDestroyStream(stream);
+            aclrtResetDevice(deviceId);
+            aclFinalize();
             return loadRet;
+        }
     }
 
     std::vector<const float*> aArray(devA.begin(), devA.end());
