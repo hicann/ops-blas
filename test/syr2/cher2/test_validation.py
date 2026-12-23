@@ -16,6 +16,7 @@ import xml.etree.ElementTree as ET
 
 import run_memcheck
 import verify_accuracy
+import verify_performance
 
 
 class CsvIntegrityTest(unittest.TestCase):
@@ -189,6 +190,40 @@ class MemcheckValidationTest(unittest.TestCase):
         groups = run_memcheck.test_groups()
         self.assertEqual([group[2] for group in groups], [27, 4])
         self.assertEqual(len(groups[0][1]), 27)
+
+
+class ProfileOrderTest(unittest.TestCase):
+    @staticmethod
+    def calls(name):
+        return [
+            f"[PERF_CALL] case={name} sample={i} phase={'warmup' if i < 5 else 'sample'} status=0"
+            for i in range(65)
+        ]
+
+    def collect(self, lines):
+        batch = [{"case_name": "TC_PF_1001", "n": 512}, {"case_name": "TC_PF_1002", "n": 1024}]
+        baseline = [{"id": "first", "gpu_ms": "0.005768"}, {"id": "second", "gpu_ms": "0.006101"}]
+        raw = {"cher2_aiv_kernel": [(i, 10 if i < 60 else 15, str(i)) for i in range(120)]}
+        return verify_performance.collect_batch_samples(batch, 0, baseline, Path("batch"), "\n".join(lines), raw)
+
+    def test_samples_follow_batch_order(self):
+        rows, samples = self.collect(self.calls("TC_PF_1001") + self.calls("TC_PF_1002"))
+        self.assertEqual([row["npu_mean_us"] for row in rows], [10, 15])
+        self.assertEqual([samples[i]["case"] for i in (59, 60)], ["TC_PF_1001", "TC_PF_1002"])
+
+    def test_reject_reversed_or_interleaved_calls_to_same_kernel(self):
+        first = self.calls("TC_PF_1001")
+        second = self.calls("TC_PF_1002")
+        for calls in (second + first, first[:5] + second + first[5:]):
+            with self.subTest(start=calls[0]), self.assertRaises(RuntimeError):
+                self.collect(calls)
+
+    def test_reject_changed_phase_and_missing_or_duplicate_samples(self):
+        calls = self.calls("TC_PF_1001") + self.calls("TC_PF_1002")
+        wrong_phase = [calls[0].replace("warmup", "sample")] + calls[1:]
+        for lines in (wrong_phase, calls[:-1], calls + calls[-1:]):
+            with self.subTest(count=len(lines)), self.assertRaises(RuntimeError):
+                self.collect(lines)
 
 
 if __name__ == "__main__":

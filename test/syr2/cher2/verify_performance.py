@@ -173,16 +173,22 @@ def profile_batch(a, app, batch, offset, env):
 
 
 def collect_batch_samples(batch, offset, baseline, prefix, text, raw):
+    # Raw launch IDs are local to each kernel. Verify execution order before slicing its samples.
+    calls = re.findall(
+        r"\[PERF_CALL\] case=(\S+) sample=(\d+) phase=(warmup|sample) status=0\b", text
+    )
+    expected_calls = [
+        (row["case_name"], str(i), "warmup" if i < 5 else "sample")
+        for row in batch
+        for i in range(65)
+    ]
+    if calls != expected_calls:
+        raise RuntimeError(f"Missing or out-of-order successful API calls in {prefix}")
+
     all_samples, results = [], []
     used = {name: 0 for name in raw}
     for index, row in enumerate(batch, offset):
         name = row["case_name"]
-        calls = re.findall(
-            r"\[PERF_CALL\] case=" + re.escape(name) + r" sample=(\d+) phase=(warmup|sample) status=0\b", text
-        )
-        expected_calls = [(str(i), "warmup" if i < 5 else "sample") for i in range(65)]
-        if calls != expected_calls:
-            raise RuntimeError("Missing successful API calls: " + name)
         k = kernel(row)
         begin = used.get(k, 0)
         end = begin + 60
