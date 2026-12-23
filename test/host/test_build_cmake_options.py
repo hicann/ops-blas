@@ -102,6 +102,34 @@ class BuildCmakeOptionsTests(unittest.TestCase):
             ("source tree", "CANN toolkit"), "lib64/cmake/ASC", chemv_config=True,
         )
 
+    def test_invalid_chemv_reference_preserves_existing_build(self):
+        for kind in ("missing", "directory", "inside-build"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                shutil.copyfile(BUILD_SCRIPT, root / "build.sh")
+                build = root / "build"
+                build.mkdir()
+                marker = build / "existing-output"
+                marker.write_text("keep", encoding="utf-8")
+                reference = root / "bad config"
+                if kind == "directory":
+                    reference.mkdir()
+                elif kind == "inside-build":
+                    reference = build / "reference.cmake"
+                    reference.touch()
+                env = dict(os.environ, ASCEND_HOME_PATH=str(root), CHEMV_NETLIB_CONFIG=str(reference))
+                result = subprocess.run(
+                    ["/bin/bash", str(root / "build.sh"), "--soc=ascend950"],
+                    cwd=root, env=env, text=True, capture_output=True, timeout=30, check=False,
+                )
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                if kind == "inside-build":
+                    self.assertIn("must refer to a file outside the build directory", result.stdout)
+                else:
+                    self.assertIn("does not name an existing reference configuration", result.stdout)
+                self.assertTrue(marker.is_file(), "The previous build output was deleted.")
+                self.assertEqual(marker.read_text(encoding="utf-8"), "keep")
+
     def test_multiline_ops_preserve_existing_build(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

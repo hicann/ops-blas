@@ -402,6 +402,21 @@ if [ "${RUN_TEST}" == "ON" ] && [ -n "${BUILD_OPS}" ] && [ "${TEST_DEVICE_COUNT}
     esac
 fi
 
+# Validate the pinned CHEMV reference before removing the previous build.
+CHEMV_CMAKE_OPTIONS=()
+if [ -n "${CHEMV_NETLIB_CONFIG:-}" ]; then
+    if [ ! -f "${CHEMV_NETLIB_CONFIG}" ]; then
+        print_error "CHEMV_NETLIB_CONFIG does not name an existing reference configuration"
+        exit 1
+    fi
+    chemv_config_path="$(realpath -- "${CHEMV_NETLIB_CONFIG}")"
+    if [[ "${chemv_config_path}" == "$(realpath -- "${BASE_PATH}")/${BUILD_DIR##*/}/"* ]]; then
+        print_error "CHEMV_NETLIB_CONFIG must refer to a file outside the build directory"
+        exit 1
+    fi
+    CHEMV_CMAKE_OPTIONS+=("-DCHEMV_NETLIB_CONFIG=${chemv_config_path}")
+fi
+
 # ==========================
 # 构建
 # ==========================
@@ -440,16 +455,6 @@ if [ "${ENABLE_PACKAGE}" == "TRUE" ]; then
     CMAKE_OPTIONS+=("-DENABLE_PACKAGE=ON")
 fi
 
-# The clean build discards CMakeCache.txt, so forward the pinned CHEMV
-# reference explicitly instead of relying on an earlier configure step.
-CHEMV_CMAKE_OPTIONS=()
-if [ -n "${CHEMV_NETLIB_CONFIG:-}" ]; then
-    if [ ! -f "${CHEMV_NETLIB_CONFIG}" ]; then
-        print_error "CHEMV_NETLIB_CONFIG does not name an existing reference configuration"
-        exit 1
-    fi
-    CHEMV_CMAKE_OPTIONS+=("-DCHEMV_NETLIB_CONFIG=$(realpath "${CHEMV_NETLIB_CONFIG}")")
-fi
 cmake -S "${BASE_PATH}" -B "${BUILD_DIR}" "${CMAKE_OPTIONS[@]}" "${CHEMV_CMAKE_OPTIONS[@]}"
 if [ -n "${CMAKE_BUILD_PARALLEL_LEVEL:-}" ]; then
     cmake --build "${BUILD_DIR}"
