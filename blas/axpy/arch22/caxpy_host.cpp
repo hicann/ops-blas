@@ -295,6 +295,17 @@ aclblasStatus_t ValidateCaxpyArguments(
         OP_LOGE("aclblasCaxpy", "alpha must not be nullptr");
         return ACLBLAS_STATUS_INVALID_VALUE;
     }
+
+    // alpha pointer location (issue #1937): alpha is host memory per the API contract; a
+    // Device pointer must not be dereferenced on the host, so it is rejected with an
+    // explicit error code before *alpha is read by the build/launch steps (same guard as
+    // sspr/sspmv/ssymm arch22).
+    bool alphaIsDevice = false;
+    const aclblasStatus_t alphaLocSt = CheckPtrLocation(alpha, &alphaIsDevice);
+    CHECK_RET(alphaLocSt == ACLBLAS_STATUS_SUCCESS, OP_LOGE("aclblasCaxpy", "alpha pointer location query failed");
+              return alphaLocSt);
+    CHECK_RET(!alphaIsDevice, OP_LOGE("aclblasCaxpy", "arch22 alpha supports host pointer only");
+              return ACLBLAS_STATUS_INVALID_VALUE);
     if (incx == 0 || incy == 0) {
         OP_LOGE("aclblasCaxpy", "incx and incy must not be zero");
         return ACLBLAS_STATUS_INVALID_VALUE;

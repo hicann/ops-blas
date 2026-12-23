@@ -72,6 +72,22 @@ TEST_F(CaxpyTest, NullAlpha)
     EXPECT_EQ(static_cast<int>(ret), static_cast<int>(ACLBLAS_STATUS_INVALID_VALUE));
 }
 
+// issue #1937: alpha is host memory per the API contract; a Device pointer must be
+// rejected by the pointer-location check with an explicit error code before *alpha is
+// dereferenced (same guard as sspr/sspmv/ssymm arch22). When rejected the operator
+// never reads alpha, so host-side x/y pointers are not dereferenced either.
+TEST_F(CaxpyTest, DeviceAlphaRejected)
+{
+    void* dAlpha = nullptr;
+    ASSERT_EQ(aclrtMalloc(&dAlpha, sizeof(aclblasComplex), ACL_MEM_MALLOC_HUGE_FIRST), ACL_SUCCESS);
+    const aclblasComplex x{1.0F, 0.0F};
+    aclblasComplex y{1.0F, 0.0F};
+    const aclblasStatus_t ret =
+        aclblasCaxpy(CaxpyTest::handle_, 4, static_cast<const aclblasComplex*>(dAlpha), &x, 1, &y, 1);
+    aclrtFree(dAlpha);
+    EXPECT_EQ(static_cast<int>(ret), static_cast<int>(ACLBLAS_STATUS_INVALID_VALUE));
+}
+
 namespace {
 
 struct QueuedCaxpyBuffers {
