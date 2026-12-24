@@ -279,14 +279,14 @@
 
 using namespace AscendC;
 
-constexpr uint32_t CTPSV_FLOAT_ALIGN = 8;    // VEC 指令计数/子偏移/缓冲尺寸 8 float（32B）对齐
-constexpr uint32_t CTPSV_GATHER_CHUNK = 256; // FAST 写回交织 Gather 分片（float 计，ctrsv 先例 ≤ 256）
-constexpr uint32_t CTPSV_WB_CHUNK = 1024;    // GATHER 写回分片（复数计，8 倍数）
-constexpr uint32_t CTPSV_W_SPAN = 256; // RRS 级联 w/w2 部分和缓冲宽度（单级 rep ≤ 255 → 域 ≤ 256）
-constexpr int32_t CTPSV_SPAN8_MAX = 6144; // GATHER 物理跨度装载像上限（2·span8 float ≤ 48KB，
-                                          //   ctrsv CTRSV_SPAN8_MAX 同款；超界走 STRIDED）
-                                          // 小 n 标量快路径门槛 CTPSV_SMALL_N_MAX 见
-                                          // ctpsv_tiling_data.h（host/kernel 共享单一真源）
+constexpr uint32_t CTPSV_FLOAT_ALIGN = 8;                 // VEC 指令计数/子偏移/缓冲尺寸 8 float（32B）对齐
+constexpr uint32_t CTPSV_GATHER_CHUNK = 256;              // FAST 写回交织 Gather 分片（float 计，ctrsv 先例 ≤ 256）
+constexpr uint32_t CTPSV_WB_CHUNK = 1024;                 // GATHER 写回分片（复数计，8 倍数）
+constexpr uint32_t CTPSV_W_SPAN = 256;                    // RRS 级联 w/w2 部分和缓冲宽度（单级 rep ≤ 255 → 域 ≤ 256）
+constexpr int32_t CTPSV_SPAN8_MAX = 6144;                 // GATHER 物理跨度装载像上限（2·span8 float ≤ 48KB，
+                                                          //   ctrsv CTRSV_SPAN8_MAX 同款；超界走 STRIDED）
+                                                          // 小 n 标量快路径门槛 CTPSV_SMALL_N_MAX 见
+                                                          // ctpsv_tiling_data.h（host/kernel 共享单一真源）
 constexpr int64_t CTPSV_UB_BUDGET_BYTES = 184LL * 1024LL; // §3.10 向量可用 UB 估算（2201 192KB/核）
 
 // 事件 id（写死顺序复用，全局唯一编号；每对 HardEvent 独立 id 空间）
@@ -1264,7 +1264,7 @@ private:
         const int32_t lb = LoadBase(i);
         const int32_t pref = StepSegStart(i) - lb;                      // ∈ {0,8}（merged 步 mb<n）
         ConsumeColChunkMerged(ColSlotView(), len + pref, (i + 1) - lb); // 步首已 wait
-        IssueSuccessor(i, c); // 后继装载与本 chunk dot 重叠（look-ahead）
+        IssueSuccessor(i, c);                                           // 后继装载与本 chunk dot 重叠（look-ahead）
         DotChunk(lb, len + pref, (i + 1) - lb, sR, sI, monoZero);
     }
 
@@ -1577,17 +1577,10 @@ private:
         PipeBarrier<PIPE_ALL>();
     }
 
-    // 标量朴素复数除法 p/d（OP_C：p/conj(d) = p·d/|d|² → invIm 符号位编译期翻转；
-    // probe_complex_div 定谳锁定形态：denom=dr²+di²，invRe/invIm + 2 次乘减合成）
+    // Smith 缩放标量复数除法 p/d（OP_C：p/conj(d)），避免 dr²+di² 在大/小有限对角元上溢出或下溢
     __aicore__ inline void ComplexDivide(float pR, float pI, float dr, float di, float& xRe, float& xIm) const
     {
-        const float denom = dr * dr + di * di;
-        const float invRe = dr / denom;
-        // OP_C：x = p·conj(conj(d))/|d|² = p·d/|d|² → invIm = +di/denom（编译期翻转）；
-        // OP_N/OP_T：x = p·conj(d)/|d|² → invIm = -di/denom
-        const float invIm = (TRANS == CtpsvTrans::OP_C) ? (di / denom) : (-di / denom);
-        xRe = pR * invRe - pI * invIm;
-        xIm = pR * invIm + pI * invRe;
+        CtpsvArch22ComplexDivide<TRANS == CtpsvTrans::OP_C>(pR, pI, dr, di, xRe, xIm);
     }
 
     // 对角元独立 8B 微拷贝提取（bufDiag 头部；遗留路径：T1 全步 / 搭车时序不可达与主段
@@ -1984,15 +1977,11 @@ __aicore__ inline int32_t CtpsvSmallColOff(int32_t col, int32_t row, int32_t n)
     }
 }
 
-// 标量朴素复除（主类 ComplexDivide 同式自由版）
+// Smith 缩放标量复除（主类 ComplexDivide 同式自由版）
 template <CtpsvTrans TRANS>
 __aicore__ inline void CtpsvSmallDivide(float pR, float pI, float dr, float di, float& xRe, float& xIm)
 {
-    const float denom = dr * dr + di * di;
-    const float invRe = dr / denom;
-    const float invIm = (TRANS == CtpsvTrans::OP_C) ? (di / denom) : (-di / denom);
-    xRe = pR * invRe - pI * invIm;
-    xIm = pR * invIm + pI * invRe;
+    CtpsvArch22ComplexDivide<TRANS == CtpsvTrans::OP_C>(pR, pI, dr, di, xRe, xIm);
 }
 
 // 小 n（≤8）输入装载：x/AP 交错像 GM→UB 两段拷入，MTE2 按序放行标量读。

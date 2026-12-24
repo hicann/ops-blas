@@ -48,3 +48,67 @@ __aicore__ inline int64_t CtpsvUpperColStart(int32_t j)
 {
     return static_cast<int64_t>(j) * (static_cast<int64_t>(j) + 1) / 2;
 }
+
+__aicore__ inline float CtpsvArch22Absf(float value) { return (value < 0.0f) ? -value : value; }
+
+__aicore__ inline float CtpsvArch22OperandScale(float re, float im)
+{
+    constexpr float halfMax = 0x1.fffffep126f;
+    constexpr float subnormalGuard = 0x1p-125f;
+    const float absRe = CtpsvArch22Absf(re);
+    const float absIm = CtpsvArch22Absf(im);
+    const float maxAbs = (absRe > absIm) ? absRe : absIm;
+    if (maxAbs > halfMax) {
+        return 0.5f;
+    }
+    if (maxAbs > 0.0f && maxAbs < subnormalGuard) {
+        return 0x1p24f;
+    }
+    return 1.0f;
+}
+
+// Smith scaled complex division matching arch35 CTPSV_DEFINE_CDIV: avoids
+// intermediate overflow/underflow in dr*dr + di*di for extreme finite diagonals,
+// halves operands above FLT_MAX/2, and lifts subnormal operands by 2^24 before
+// two-term summation.
+template <bool CONJ_DIAG>
+__aicore__ inline void CtpsvArch22ComplexDivide(float pR, float pI, float dr, float di, float& xRe, float& xIm)
+{
+    const float effDi = CONJ_DIAG ? -di : di;
+    if (effDi == 0.0f) {
+        xRe = (dr == 0.0f) ? 0.0f : (pR / dr);
+        xIm = (dr == 0.0f) ? 0.0f : (pI / dr);
+        return;
+    }
+    if (dr == 0.0f) {
+        xRe = pI / effDi;
+        xIm = -pR / effDi;
+        return;
+    }
+    const float rhsScale = CtpsvArch22OperandScale(pR, pI);
+    const float diagScale = CtpsvArch22OperandScale(dr, effDi);
+    const float ar = pR * rhsScale;
+    const float ai = pI * rhsScale;
+    const float br = dr * diagScale;
+    const float bi = effDi * diagScale;
+    float qRe;
+    float qIm;
+    if (CtpsvArch22Absf(br) < CtpsvArch22Absf(bi)) {
+        const float ratio = br / bi;
+        const float den = br * ratio + bi;
+        qRe = (ar * ratio + ai) / den;
+        qIm = (ai * ratio - ar) / den;
+    } else {
+        const float ratio = bi / br;
+        const float den = bi * ratio + br;
+        qRe = (ai * ratio + ar) / den;
+        qIm = (ai - ar * ratio) / den;
+    }
+    if (rhsScale != diagScale) {
+        const float factor = diagScale / rhsScale;
+        qRe *= factor;
+        qIm *= factor;
+    }
+    xRe = qRe;
+    xIm = qIm;
+}
