@@ -18,6 +18,7 @@
 #include <cstdint>
 
 #include "cann_ops_blas_common.h"
+#include "cgetri_batched_complex_div.h"
 #include "cgetri_batched_tiling_data.h"
 #include "kernel_operator.h"
 #include "simt_api/asc_simt.h"
@@ -47,29 +48,6 @@ static_assert(CGETRI_STREAM_MAX_N % 8 == 0, "Stream LU columns must be aligned")
 
 static_assert(
     (CGETRI_SIMT_MAX_THREADS & (CGETRI_SIMT_MAX_THREADS - 1)) == 0, "CGETRI_SIMT_MAX_THREADS must be a power of two");
-
-__simt_callee__ __aicore__ inline float AbsFloat(float value) { return value < 0.0f ? -value : value; }
-
-__simt_callee__ __aicore__ inline aclblasComplex ComplexDiv(aclblasComplex numerator, aclblasComplex denominator)
-{
-    float absReal = AbsFloat(denominator.real);
-    float absImag = AbsFloat(denominator.imag);
-    if (absReal >= absImag) {
-        float ratio = denominator.imag / denominator.real;
-        float scale = denominator.real + denominator.imag * ratio;
-        return {
-            (numerator.real + numerator.imag * ratio) / scale,
-            (numerator.imag - numerator.real * ratio) / scale,
-        };
-    }
-
-    float ratio = denominator.real / denominator.imag;
-    float scale = denominator.imag + denominator.real * ratio;
-    return {
-        (numerator.real * ratio + numerator.imag) / scale,
-        (numerator.imag * ratio - numerator.real) / scale,
-    };
-}
 
 __simd_vf__ inline void CgetriInitMetadataVf(__ubuf__ int* metadata, uint32_t n, uint32_t firstCol)
 {
