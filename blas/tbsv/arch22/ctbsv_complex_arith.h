@@ -11,6 +11,7 @@
 #pragma once
 
 #include <cstdint>
+#include "../ctbsv_div_scale.h"
 
 #ifndef CTBSV_ARITH_ATTR
 #define CTBSV_ARITH_ATTR __aicore__ inline
@@ -46,75 +47,6 @@ constexpr int32_t ROUND_SHIFT = WIDE_LEADING_BIT - FRACTION_BITS;
 constexpr int32_t PRODUCT_LOW_BIT = 2 * FRACTION_BITS;
 constexpr int32_t PRODUCT_HIGH_BIT = PRODUCT_LOW_BIT + 1;
 } // namespace CtbsvFp32
-
-CTBSV_ARITH_ATTR float CtbsvAbsf(float x) { return (x >= 0.0f) ? x : -x; }
-
-CTBSV_ARITH_ATTR bool CtbsvIsNan(float x) { return x != x; }
-
-CTBSV_ARITH_ATTR bool CtbsvIsInf(float x) { return CtbsvAbsf(x) > CtbsvFp32::MAX_FINITE; }
-
-CTBSV_ARITH_ATTR bool CtbsvIsFinite(float x) { return (!CtbsvIsNan(x)) && (!CtbsvIsInf(x)); }
-
-CTBSV_ARITH_ATTR float CtbsvCopysign(float mag, float signSrc)
-{
-    float absMag = CtbsvAbsf(mag);
-    return (signSrc < 0.0f) ? -absMag : absMag;
-}
-
-CTBSV_ARITH_ATTR float CtbsvInf() { return CtbsvFp32::MAX_FINITE * CtbsvFp32::MAX_FINITE; }
-
-CTBSV_ARITH_ATTR bool CtbsvIsCzero(float re, float im) { return (re == 0.0f) && (im == 0.0f); }
-
-CTBSV_ARITH_ATTR void CtbsvRecenterInfOperand(float& xRe, float& xIm, float& yRe, float& yIm, bool& recalc)
-{
-    if (!(CtbsvIsInf(xRe) || CtbsvIsInf(xIm))) {
-        return;
-    }
-    xRe = CtbsvCopysign(CtbsvIsInf(xRe) ? 1.0f : 0.0f, xRe);
-    xIm = CtbsvCopysign(CtbsvIsInf(xIm) ? 1.0f : 0.0f, xIm);
-    if (CtbsvIsNan(yRe)) {
-        yRe = CtbsvCopysign(0.0f, yRe);
-    }
-    if (CtbsvIsNan(yIm)) {
-        yIm = CtbsvCopysign(0.0f, yIm);
-    }
-    recalc = true;
-}
-
-CTBSV_ARITH_ATTR void CtbsvCmulRecover(
-    float aRe, float aIm, float bRe, float bIm, float ac, float bd, float ad, float bc, float& pRe, float& pIm)
-{
-    bool recalc = false;
-    CtbsvRecenterInfOperand(aRe, aIm, bRe, bIm, recalc);
-    CtbsvRecenterInfOperand(bRe, bIm, aRe, aIm, recalc);
-    if (!recalc && (CtbsvIsInf(ac) || CtbsvIsInf(bd) || CtbsvIsInf(ad) || CtbsvIsInf(bc))) {
-        const float tiny = CtbsvFp32::OVERFLOW_RECOVERY_SCALE;
-        aRe *= tiny;
-        aIm *= tiny;
-        bRe *= tiny;
-        bIm *= tiny;
-        recalc = true;
-    }
-    if (recalc) {
-        const float inf = CtbsvInf();
-        pRe = inf * (aRe * bRe - aIm * bIm);
-        pIm = inf * (aRe * bIm + aIm * bRe);
-    }
-}
-
-// libgcc __mulsc3: recover Inf-Inf NaN so overflow matches OpenBLAS/compiler complex mul.
-CTBSV_ARITH_ATTR void CtbsvCmul(float aRe, float aIm, float bRe, float bIm, float& pRe, float& pIm)
-{
-    float ac = aRe * bRe;
-    float bd = aIm * bIm;
-    float ad = aRe * bIm;
-    float bc = aIm * bRe;
-    pRe = ac - bd;
-    pIm = ad + bc;
-    if (CtbsvIsNan(pRe) && CtbsvIsNan(pIm)) {
-        CtbsvCmulRecover(aRe, aIm, bRe, bIm, ac, bd, ad, bc, pRe, pIm);
-    }
-}
 
 CTBSV_ARITH_ATTR float CtbsvRoundMul(float a, float b)
 {
@@ -283,86 +215,4 @@ CTBSV_REF_ARITH_ATTR void CtbsvCmulReferenceSoft(float aRe, float aIm, float bRe
     const float ad = CtbsvRoundMul(aRe, bIm);
     pRe = CtbsvIntegerFma(aRe, bRe, -bd);
     pIm = CtbsvIntegerFma(aIm, bRe, ad);
-}
-
-CTBSV_ARITH_ATTR void CtbsvDivZeroDiag(float sumRe, float sumIm, float diagRe, float& outRe, float& outIm)
-{
-    float signedInf = CtbsvCopysign(CtbsvInf(), diagRe);
-    outRe = signedInf * sumRe;
-    outIm = signedInf * sumIm;
-}
-
-CTBSV_ARITH_ATTR bool CtbsvSmithDiv(
-    float sumRe, float sumIm, float diagRe, float diagIm, float& outRe, float& outIm, float& denom)
-{
-    denom = 0.0f;
-    if (CtbsvAbsf(diagRe) < CtbsvAbsf(diagIm)) {
-        if (diagIm == 0.0f) {
-            CtbsvDivZeroDiag(sumRe, sumIm, diagRe, outRe, outIm);
-            return false;
-        }
-        float ratio = diagRe / diagIm;
-        denom = (diagRe * ratio) + diagIm;
-        if (denom == 0.0f) {
-            CtbsvDivZeroDiag(sumRe, sumIm, diagRe, outRe, outIm);
-            return false;
-        }
-        outRe = (sumRe * ratio + sumIm) / denom;
-        outIm = (sumIm * ratio - sumRe) / denom;
-        return true;
-    }
-    if (diagRe == 0.0f) {
-        CtbsvDivZeroDiag(sumRe, sumIm, diagRe, outRe, outIm);
-        return false;
-    }
-    float ratio = diagIm / diagRe;
-    denom = (diagIm * ratio) + diagRe;
-    if (denom == 0.0f) {
-        CtbsvDivZeroDiag(sumRe, sumIm, diagRe, outRe, outIm);
-        return false;
-    }
-    outRe = (sumRe + sumIm * ratio) / denom;
-    outIm = (sumIm - sumRe * ratio) / denom;
-    return true;
-}
-
-CTBSV_ARITH_ATTR void CtbsvComplexDivRecover(
-    float sumRe, float sumIm, float diagRe, float diagIm, float denom, float& outRe, float& outIm)
-{
-    if (denom == 0.0f && (!CtbsvIsNan(sumRe) || !CtbsvIsNan(sumIm))) {
-        CtbsvDivZeroDiag(sumRe, sumIm, diagRe, outRe, outIm);
-        return;
-    }
-    if ((CtbsvIsInf(sumRe) || CtbsvIsInf(sumIm)) && CtbsvIsFinite(diagRe) && CtbsvIsFinite(diagIm)) {
-        float a = CtbsvCopysign(CtbsvIsInf(sumRe) ? 1.0f : 0.0f, sumRe);
-        float b = CtbsvCopysign(CtbsvIsInf(sumIm) ? 1.0f : 0.0f, sumIm);
-        const float inf = CtbsvInf();
-        outRe = inf * (a * diagRe + b * diagIm);
-        outIm = inf * (b * diagRe - a * diagIm);
-        return;
-    }
-    if ((CtbsvIsInf(diagRe) || CtbsvIsInf(diagIm)) && CtbsvIsFinite(sumRe) && CtbsvIsFinite(sumIm)) {
-        float c = CtbsvCopysign(CtbsvIsInf(diagRe) ? 1.0f : 0.0f, diagRe);
-        float d = CtbsvCopysign(CtbsvIsInf(diagIm) ? 1.0f : 0.0f, diagIm);
-        outRe = 0.0f * (sumRe * c + sumIm * d);
-        outIm = 0.0f * (sumIm * c - sumRe * d);
-    }
-}
-
-// libgcc __divsc3 / Smith cdiv, then recover 0-diag and overflow.
-CTBSV_ARITH_ATTR void CtbsvComplexDiv(float sumRe, float sumIm, float diagRe, float diagIm, float& outRe, float& outIm)
-{
-    float denom = 0.0f;
-    if (!CtbsvSmithDiv(sumRe, sumIm, diagRe, diagIm, outRe, outIm, denom)) {
-        return;
-    }
-    if (CtbsvIsNan(outRe) && CtbsvIsNan(outIm)) {
-        CtbsvComplexDivRecover(sumRe, sumIm, diagRe, diagIm, denom, outRe, outIm);
-    }
-}
-
-CTBSV_ARITH_ATTR void CtbsvComplexDivByConj(
-    float sumRe, float sumIm, float diagRe, float diagIm, float& outRe, float& outIm)
-{
-    CtbsvComplexDiv(sumRe, sumIm, diagRe, -diagIm, outRe, outIm);
 }
