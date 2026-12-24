@@ -18,6 +18,7 @@
 
 #include "acl/acl.h"
 #include "cann_ops_blas.h"
+#include "../../../blas/getrf_batched/arch35/cgetrf_batched_complex_div.h"
 
 inline aclblasStatus_t ValidateGetrfParams(
     aclblasHandle_t handle, int n, aclblasComplex* const Aarray[], int lda, int* PivotArray, int* infoArray,
@@ -44,10 +45,10 @@ inline float ComplexAbs1(const aclblasComplex& value) { return std::abs(value.re
 
 inline aclblasComplex ComplexDivide(const aclblasComplex& numerator, const aclblasComplex& denominator)
 {
-    const float denom = denominator.real * denominator.real + denominator.imag * denominator.imag;
-    return {
-        (numerator.real * denominator.real + numerator.imag * denominator.imag) / denom,
-        (numerator.imag * denominator.real - numerator.real * denominator.imag) / denom};
+    aclblasComplex out{0.0f, 0.0f};
+    CgetrfDetail::CgetrfComplexDivScalar(
+        numerator.real, numerator.imag, denominator.real, denominator.imag, out.real, out.imag);
+    return out;
 }
 
 inline aclblasComplex ComplexMultiply(const aclblasComplex& lhs, const aclblasComplex& rhs)

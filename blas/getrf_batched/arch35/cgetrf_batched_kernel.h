@@ -14,6 +14,10 @@
 #include "kernel_operator.h"
 #include "simt_api/asc_simt.h"
 #include "cgetrf_batched_tiling_data.h"
+#define CGETRF_SCALAR_DIV_ATTR __simt_callee__ __aicore__ inline
+#define CGETRF_SIMD_DIV_ATTR __simd_callee__ inline
+#define CGETRF_ENABLE_SIMD_COMPLEX_DIV 1
+#include "cgetrf_batched_complex_div.h"
 
 // Execution configuration and storage limits.
 namespace CgetrfConfig {
@@ -252,42 +256,6 @@ __simd_callee__ inline void UpdatePanelRow(
     }
 }
 
-__simd_callee__ inline void RefinedDivide(
-    Reg::RegTensor<float>& result, Reg::RegTensor<float>& numerator, Reg::RegTensor<float>& denominator,
-    Reg::MaskReg& mask)
-{
-    Reg::RegTensor<float> negativeDen;
-    Reg::RegTensor<float> residual;
-    Reg::RegTensor<float> correction;
-    Reg::MaskReg usable;
-    residual = numerator;
-    Reg::Div(result, numerator, denominator, mask);
-    Reg::Muls(negativeDen, denominator, -1.0f, mask);
-    Reg::MulAddDst(residual, result, negativeDen, mask);
-    Reg::Div(correction, residual, denominator, mask);
-    // An undefined residual (for example Inf-Inf) must not destroy the
-    // original quotient. Finite inputs keep the same refinement arithmetic.
-    Reg::Compare<float, CMPMODE::EQ>(usable, correction, correction, mask);
-    Reg::Add<float, Reg::MaskMergeMode::MERGING>(result, result, correction, usable);
-}
-
-__simd_callee__ inline void ScaleComplexColumn(
-    Reg::RegTensor<float>& lr, Reg::RegTensor<float>& li, Reg::RegTensor<float>& ar, Reg::RegTensor<float>& ai,
-    Reg::RegTensor<float>& dr, Reg::RegTensor<float>& di, Reg::RegTensor<float>& den, Reg::MaskReg& active)
-{
-    Reg::RegTensor<float> tmp;
-    Reg::Mul(lr, ar, dr, active);
-    Reg::Mul(tmp, ai, di, active);
-    Reg::Add(lr, lr, tmp, active);
-    RefinedDivide(lr, lr, den, active);
-    Reg::Mul(li, ai, dr, active);
-    Reg::Mul(tmp, ar, di, active);
-    Reg::Sub(li, li, tmp, active);
-    RefinedDivide(li, li, den, active);
-    Reg::Select(lr, lr, ar, active);
-    Reg::Select(li, li, ai, active);
-}
-
 __simd_callee__ inline uint32_t SmallNanPivot(__ubuf__ float* matrix, __ubuf__ float* scratch, uint32_t col, uint32_t n)
 {
     Reg::RegTensor<float> real, imag, magnitude;
@@ -381,7 +349,7 @@ __simd_callee__ inline void SmallSwap(__ubuf__ float* matrix, uint32_t n, uint32
 __simd_vf__ inline void SmallFactorSimd(
     __ubuf__ float* matrix, __ubuf__ float* scratch, __ubuf__ int* pivots, uint32_t n, uint32_t usePivot)
 {
-    Reg::RegTensor<float> real, imag, lr, li, tmp, den;
+    Reg::RegTensor<float> real, imag, lr, li, drVec, diVec;
     Reg::RegTensor<int32_t> rows;
     Reg::Arange(rows, 0);
     uint32_t count = n;
@@ -403,21 +371,11 @@ __simd_vf__ inline void SmallFactorSimd(
         SmallSwap(matrix, n, col, pivot);
         Reg::Compares<int32_t, CMPMODE::GT>(active, rows, static_cast<int32_t>(col), valid);
         Reg::LoadAlign<float, Reg::LoadDist::DIST_DINTLV_B32>(real, imag, matrix + VECTOR_COMPLEX_FLOATS * col);
-        Reg::Duplicate(den, dr);
-        Reg::Muls(den, den, dr, active);
-        Reg::Duplicate(tmp, di);
-        Reg::Muls(tmp, tmp, di, active);
-        Reg::Add(den, den, tmp, active);
-        Reg::Muls(lr, real, dr, active);
-        Reg::Muls(tmp, imag, di, active);
-        Reg::Add(lr, lr, tmp, active);
-        RefinedDivide(lr, lr, den, active);
-        Reg::Muls(li, imag, dr, active);
-        Reg::Muls(tmp, real, di, active);
-        Reg::Sub(li, li, tmp, active);
-        RefinedDivide(li, li, den, active);
-        Reg::Select(lr, lr, real, active);
-        Reg::Select(li, li, imag, active);
+        Reg::Duplicate(drVec, dr);
+        Reg::Duplicate(diVec, di);
+        CgetrfComplexDivisor divisor;
+        PrepareComplexDivisor(divisor, drVec, diVec, active);
+        ScaleComplexColumn(lr, li, real, imag, divisor, active);
         Reg::StoreAlign<float, Reg::StoreDist::DIST_INTLV_B32>(matrix + VECTOR_COMPLEX_FLOATS * col, lr, li, valid);
         if ((col + 1) % REFERENCE_PANEL_COLUMNS == 0)
             UpdatePanelRow<true>(matrix, 0, col, VECTOR_FLOATS, col + 1, n, lr, li, active, valid);

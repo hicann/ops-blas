@@ -130,7 +130,7 @@ __simd_callee__ inline void ScaleAndUpdate(
     __ubuf__ float* matrix, uint32_t k, uint32_t n, Reg::RegTensor<int32_t>& baseRows,
     Reg::RegTensor<uint32_t>& diagonal, Reg::MaskReg& full)
 {
-    Reg::RegTensor<float> ar, ai, dr, di, lr, li, den, tmp, absReal, absImag;
+    Reg::RegTensor<float> ar, ai, dr, di, lr, li, tmp, absReal, absImag;
     Reg::RegTensor<int32_t> rows, negative;
     Reg::MaskReg zero, active;
     rows = baseRows;
@@ -144,10 +144,9 @@ __simd_callee__ inline void ScaleAndUpdate(
     Reg::Duplicate(negative, -1);
     Reg::Select(rows, negative, rows, zero);
     Reg::Compares<int32_t, CMPMODE::GT>(active, rows, static_cast<int32_t>(k), full);
-    Reg::Mul(den, dr, dr, full);
-    Reg::Mul(tmp, di, di, full);
-    Reg::Add(den, den, tmp, full);
-    CgetrfDetail::ScaleComplexColumn(lr, li, ar, ai, dr, di, den, active);
+    CgetrfDetail::CgetrfComplexDivisor divisor;
+    CgetrfDetail::PrepareComplexDivisor(divisor, dr, di, full);
+    CgetrfDetail::ScaleComplexColumn(lr, li, ar, ai, divisor, active);
     Reg::StoreAlign<float, Reg::StoreDist::DIST_INTLV_B32>(matrix + 2 * k * STRIDE, lr, li, full);
     UpdateTrailing(matrix, k, lr, li, diagonal, full, active, n);
 }
@@ -427,22 +426,21 @@ __simd_vf__ inline void ScaleAndUpdate(
     if (meta[CgetrfDetail::PANEL_ZERO + col])
         return;
     const uint32_t k = first + col;
-    Reg::RegTensor<float> ar, ai, lr, li, dr, di, den, tmp;
+    Reg::RegTensor<float> ar, ai, lr, li, dr, di;
     Reg::RegTensor<int32_t> rows;
     uint32_t fullCount = VECTOR_FLOATS;
     Reg::MaskReg full = Reg::UpdateMask<float>(fullCount), active;
     Reg::LoadAlign<float, Reg::LoadDist::DIST_BRC_B32>(dr, panel + 2 * (k + col * STRIDE));
     Reg::LoadAlign<float, Reg::LoadDist::DIST_BRC_B32>(di, panel + 2 * (k + col * STRIDE) + 1);
-    Reg::Mul(den, dr, dr, full);
-    Reg::Mul(tmp, di, di, full);
-    Reg::Add(den, den, tmp, full);
+    CgetrfDetail::CgetrfComplexDivisor divisor;
+    CgetrfDetail::PrepareComplexDivisor(divisor, dr, di, full);
     for (uint16_t r = k / VECTOR_FLOATS * VECTOR_FLOATS; r < N; r += VECTOR_FLOATS) {
         uint32_t count = N - r;
         Reg::MaskReg valid = Reg::UpdateMask<float>(count);
         Reg::Arange(rows, static_cast<int32_t>(r));
         Reg::Compares<int32_t, CMPMODE::GT>(active, rows, static_cast<int32_t>(k), valid);
         Reg::LoadAlign<float, Reg::LoadDist::DIST_DINTLV_B32>(ar, ai, panel + 2 * (r + col * STRIDE));
-        CgetrfDetail::ScaleComplexColumn(lr, li, ar, ai, dr, di, den, active);
+        CgetrfDetail::ScaleComplexColumn(lr, li, ar, ai, divisor, active);
         Reg::StoreAlign<float, Reg::StoreDist::DIST_INTLV_B32>(panel + 2 * (r + col * STRIDE), lr, li, full);
         if constexpr (CgetrfDetail::REFERENCE_PANEL_COLUMNS % PanelColumns == 0) {
             CgetrfDetail::UpdatePanelRow<false>(panel, r, k, STRIDE, col + 1, width, lr, li, active, full);
@@ -694,23 +692,22 @@ __simd_callee__ inline void ScaleOne(
     if (metadata[CgetrfDetail::PANEL_ZERO + col])
         return;
     const uint32_t k = first + col;
-    Reg::RegTensor<float> ar, ai, lr, li, dr, di, den, tmp;
+    Reg::RegTensor<float> ar, ai, lr, li, dr, di;
     Reg::RegTensor<int32_t> rows;
     uint32_t fullCount = VECTOR_FLOATS;
     Reg::MaskReg full = Reg::UpdateMask<float>(fullCount), active;
-    // Diagonal values and their denominator are computed once, with no scalar UB read.
+    // Diagonal values and their scaled Smith divisor are computed once, with no scalar UB read.
     Reg::LoadAlign<float, Reg::LoadDist::DIST_BRC_B32>(dr, matrix + 2 * (k + k * stride));
     Reg::LoadAlign<float, Reg::LoadDist::DIST_BRC_B32>(di, matrix + 2 * (k + k * stride) + 1);
-    Reg::Mul(den, dr, dr, full);
-    Reg::Mul(tmp, di, di, full);
-    Reg::Add(den, den, tmp, full);
+    CgetrfDetail::CgetrfComplexDivisor divisor;
+    CgetrfDetail::PrepareComplexDivisor(divisor, dr, di, full);
     for (uint16_t r = k / VECTOR_FLOATS * VECTOR_FLOATS; r < n; r += VECTOR_FLOATS) {
         uint32_t count = n - r;
         Reg::MaskReg valid = Reg::UpdateMask<float>(count);
         Reg::Arange(rows, static_cast<int32_t>(r));
         Reg::Compares<int32_t, CMPMODE::GT>(active, rows, static_cast<int32_t>(k), valid);
         Reg::LoadAlign<float, Reg::LoadDist::DIST_DINTLV_B32>(ar, ai, matrix + 2 * (r + k * stride));
-        CgetrfDetail::ScaleComplexColumn(lr, li, ar, ai, dr, di, den, active);
+        CgetrfDetail::ScaleComplexColumn(lr, li, ar, ai, divisor, active);
         Reg::StoreAlign<float, Reg::StoreDist::DIST_INTLV_B32>(matrix + 2 * (r + k * stride), lr, li, full);
         // Reuse these multipliers for every remaining panel column; no UB reload.
         // If panel width divides the reference interval, its update boundary
@@ -1002,13 +999,14 @@ __simt_callee__ __aicore__ inline void ComputeMultipliers(MatrixPtr A, uint32_t 
         asc_syncthreads();
         return;
     }
-    float denominator = diagonalReal * diagonalReal + diagonalImag * diagonalImag;
     for (uint32_t row = col + 1 + threadIdx.x; row < n; row += blockDim.x) {
         uint64_t valueIdx = COMPLEX_COMPONENTS * (row + static_cast<uint64_t>(col) * lda);
-        float numeratorReal = A[valueIdx];
-        float numeratorImag = A[valueIdx + 1];
-        A[valueIdx] = (numeratorReal * diagonalReal + numeratorImag * diagonalImag) / denominator;
-        A[valueIdx + 1] = (numeratorImag * diagonalReal - numeratorReal * diagonalImag) / denominator;
+        float outReal = 0.0f;
+        float outImag = 0.0f;
+        CgetrfDetail::CgetrfComplexDivScalar(
+            A[valueIdx], A[valueIdx + 1], diagonalReal, diagonalImag, outReal, outImag);
+        A[valueIdx] = outReal;
+        A[valueIdx + 1] = outImag;
     }
     asc_syncthreads();
 }
