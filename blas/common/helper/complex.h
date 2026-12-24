@@ -10,10 +10,87 @@
 
 #pragma once
 
+#include <cmath>
 #include <math.h>
 #include "cann_ops_blas_common.h"
 
 #ifdef __cplusplus
+
+namespace blas_complex_detail {
+
+template <typename ScalarT>
+struct ScalePair {
+    ScalarT scale;
+    ScalarT invScale;
+};
+
+inline ScalePair<float> OperandScale(float re, float im)
+{
+    constexpr float halfMax = 0x1.fffffep126f;
+    constexpr float subnormalGuard = 0x1p-125f;
+    const float absRe = std::fabs(re);
+    const float absIm = std::fabs(im);
+    const float maxAbs = (absRe > absIm) ? absRe : absIm;
+    if (maxAbs > halfMax) {
+        return {0.5f, 2.0f};
+    }
+    if (maxAbs > 0.0f && maxAbs < subnormalGuard) {
+        return {0x1p24f, 0x1p-24f};
+    }
+    return {1.0f, 1.0f};
+}
+
+inline ScalePair<double> OperandScale(double re, double im)
+{
+    constexpr double halfMax = 0x1.fffffffffffffp1022;
+    constexpr double subnormalGuard = 0x1p-1021;
+    const double absRe = std::fabs(re);
+    const double absIm = std::fabs(im);
+    const double maxAbs = (absRe > absIm) ? absRe : absIm;
+    if (maxAbs > halfMax) {
+        return {0.5, 2.0};
+    }
+    if (maxAbs > 0.0 && maxAbs < subnormalGuard) {
+        return {0x1p53, 0x1p-53};
+    }
+    return {1.0, 1.0};
+}
+
+template <typename ComplexT, typename ScalarT>
+inline ComplexT ScaledSmithDiv(ComplexT a, ComplexT b)
+{
+    if (b.real == ScalarT(0) && b.imag == ScalarT(0)) {
+        const ScalarT nanVal = ScalarT(0) / ScalarT(0);
+        return {nanVal, nanVal};
+    }
+    const ScalePair<ScalarT> numScale = OperandScale(a.real, a.imag);
+    const ScalePair<ScalarT> denScale = OperandScale(b.real, b.imag);
+    const ScalarT ar = a.real * numScale.scale;
+    const ScalarT ai = a.imag * numScale.scale;
+    const ScalarT br = b.real * denScale.scale;
+    const ScalarT bi = b.imag * denScale.scale;
+    ScalarT qRe;
+    ScalarT qIm;
+    if (std::fabs(br) >= std::fabs(bi)) {
+        const ScalarT r = bi / br;
+        const ScalarT denom = br + bi * r;
+        qRe = (ar + ai * r) / denom;
+        qIm = (ai - ar * r) / denom;
+    } else {
+        const ScalarT r = br / bi;
+        const ScalarT denom = bi + br * r;
+        qRe = (ar * r + ai) / denom;
+        qIm = (ai * r - ar) / denom;
+    }
+    if (numScale.scale != denScale.scale) {
+        const ScalarT factor = denScale.scale * numScale.invScale;
+        qRe *= factor;
+        qIm *= factor;
+    }
+    return {qRe, qIm};
+}
+
+} // namespace blas_complex_detail
 
 /* ── aclblasComplex ── */
 
@@ -25,19 +102,7 @@ inline aclblasComplex operator*(aclblasComplex a, aclblasComplex b)
 }
 inline aclblasComplex operator/(aclblasComplex a, aclblasComplex b)
 {
-    // issue #828: Smith 单边缩放除法。原实现 (ac+bd)/(c^2+d^2) 在除数模长较大
-    // （|c| 或 |d| 约 > 1.8e19，float 域）时 c^2+d^2 上溢为 inf，分子/inf 把本可
-    // 精确表示的有限结果错误归零。以模长较大的分量缩放分子分母后不存在平方项：
-    // |r|<=1，denom 有界，仅 c、d 同为零时 r=0/0=NaN，结果自然为 NaN（与原
-    // denom==0 特判 {NAN,NAN} 口径一致）。operator/= 与 double 版本同步。
-    if (std::fabs(b.real) >= std::fabs(b.imag)) {
-        const float r = b.imag / b.real;
-        const float denom = b.real + b.imag * r;
-        return {(a.real + a.imag * r) / denom, (a.imag - a.real * r) / denom};
-    }
-    const float r = b.real / b.imag;
-    const float denom = b.imag + b.real * r;
-    return {(a.real * r + a.imag) / denom, (a.imag * r - a.real) / denom};
+    return blas_complex_detail::ScaledSmithDiv<aclblasComplex, float>(a, b);
 }
 inline bool operator==(aclblasComplex a, aclblasComplex b) { return a.real == b.real && a.imag == b.imag; }
 inline bool operator!=(aclblasComplex a, aclblasComplex b) { return !(a == b); }
@@ -87,15 +152,7 @@ inline aclblasDoubleComplex operator*(aclblasDoubleComplex a, aclblasDoubleCompl
 }
 inline aclblasDoubleComplex operator/(aclblasDoubleComplex a, aclblasDoubleComplex b)
 {
-    // issue #828: Smith 单边缩放除法（double 版，推导见 float 版注释）
-    if (std::fabs(b.real) >= std::fabs(b.imag)) {
-        const double r = b.imag / b.real;
-        const double denom = b.real + b.imag * r;
-        return {(a.real + a.imag * r) / denom, (a.imag - a.real * r) / denom};
-    }
-    const double r = b.real / b.imag;
-    const double denom = b.imag + b.real * r;
-    return {(a.real * r + a.imag) / denom, (a.imag * r - a.real) / denom};
+    return blas_complex_detail::ScaledSmithDiv<aclblasDoubleComplex, double>(a, b);
 }
 inline bool operator==(aclblasDoubleComplex a, aclblasDoubleComplex b) { return a.real == b.real && a.imag == b.imag; }
 inline bool operator!=(aclblasDoubleComplex a, aclblasDoubleComplex b) { return !(a == b); }
