@@ -43,8 +43,7 @@ std::vector<float> DecodeMatrixToFloat(const std::vector<uint8_t>& raw, aclDataT
     return out;
 }
 
-void ExtractColumnMajorLogical(const std::vector<float>& stored, int m, int n, int ld,
-    std::vector<float>& out)
+void ExtractColumnMajorLogical(const std::vector<float>& stored, int m, int n, int ld, std::vector<float>& out)
 {
     out.clear();
     out.reserve(static_cast<size_t>(m) * static_cast<size_t>(n));
@@ -95,14 +94,13 @@ aclblasStatus_t RunApiValidationCase(aclblasHandle_t handle, ApiValidationCase& 
     std::vector<const void*> bPtrs(1, nullptr);
     std::vector<void*> cPtrs(1, nullptr);
     return aclblasGemmGroupedBatchedEx(
-        tc.nullHandle ? nullptr : handle,
-        tc.nullTransa ? nullptr : &tc.transa, tc.nullTransb ? nullptr : &tc.transb,
+        tc.nullHandle ? nullptr : handle, tc.nullTransa ? nullptr : &tc.transa, tc.nullTransb ? nullptr : &tc.transb,
         tc.nullM ? nullptr : &tc.m, tc.nullN ? nullptr : &tc.n, tc.nullK ? nullptr : &tc.k,
         tc.nullAlpha ? nullptr : &tc.alpha, tc.nullAarray ? nullptr : aPtrs.data(), tc.aType,
         tc.nullLda ? nullptr : &tc.lda, tc.nullBarray ? nullptr : bPtrs.data(), tc.bType,
-        tc.nullLdb ? nullptr : &tc.ldb, tc.nullBeta ? nullptr : &tc.beta,
-        tc.nullCarray ? nullptr : cPtrs.data(), tc.cType, tc.nullLdc ? nullptr : &tc.ldc,
-        tc.groupCount, tc.nullGroupSize ? nullptr : &tc.groupSize, tc.computeType);
+        tc.nullLdb ? nullptr : &tc.ldb, tc.nullBeta ? nullptr : &tc.beta, tc.nullCarray ? nullptr : cPtrs.data(),
+        tc.cType, tc.nullLdc ? nullptr : &tc.ldc, tc.groupCount, tc.nullGroupSize ? nullptr : &tc.groupSize,
+        tc.computeType);
 }
 
 void ExpectApiStatus(aclblasHandle_t handle, ApiValidationCase& tc, aclblasStatus_t expected)
@@ -110,10 +108,7 @@ void ExpectApiStatus(aclblasHandle_t handle, ApiValidationCase& tc, aclblasStatu
     EXPECT_EQ(static_cast<int>(RunApiValidationCase(handle, tc)), static_cast<int>(expected));
 }
 
-bool IsFp8Type(aclDataType type)
-{
-    return type == ACL_FLOAT8_E4M3FN || type == ACL_FLOAT8_E5M2;
-}
+bool IsFp8Type(aclDataType type) { return type == ACL_FLOAT8_E4M3FN || type == ACL_FLOAT8_E5M2; }
 
 BlasFillMode AdjustRandomFp8Fill(BlasFillMode fill, aclDataType dtype, int safeK)
 {
@@ -142,8 +137,7 @@ void EncodeFloatMatrix(std::vector<uint8_t>& raw, const std::vector<float>& valu
     }
 }
 
-void FillFp8Raw(std::vector<uint8_t>& raw, size_t count,
-    std::mt19937& rng, std::uniform_int_distribution<int>& fp8Dist)
+void FillFp8Raw(std::vector<uint8_t>& raw, size_t count, std::mt19937& rng, std::uniform_int_distribution<int>& fp8Dist)
 {
     raw.resize(count);
     for (size_t i = 0; i < count; ++i) {
@@ -184,10 +178,9 @@ void PrepareInputRaw(
     EncodeFloatMatrix(raw, values, dtype);
 }
 
-void PrepareCaseData(const GemmGroupedBatchedExParam& p,
-    std::vector<std::vector<uint8_t>>& aRawData,
-    std::vector<std::vector<uint8_t>>& bRawData,
-    std::vector<std::vector<uint8_t>>& cRawData,
+void PrepareCaseData(
+    const GemmGroupedBatchedExParam& p, std::vector<std::vector<uint8_t>>& aRawData,
+    std::vector<std::vector<uint8_t>>& bRawData, std::vector<std::vector<uint8_t>>& cRawData,
     std::vector<std::vector<float>>& cInitFloat)
 {
     const bool exactFp32 = p.Atype == ACL_FLOAT && p.Btype == ACL_FLOAT && p.Ctype == ACL_FLOAT &&
@@ -221,19 +214,18 @@ void PrepareCaseData(const GemmGroupedBatchedExParam& p,
     }
 }
 
-aclblasStatus_t RunNpuCase(aclblasHandle_t handle, const GemmGroupedBatchedExParam& p,
-    const std::vector<std::vector<uint8_t>>& aRawData,
-    const std::vector<std::vector<uint8_t>>& bRawData,
-    std::vector<std::vector<uint8_t>>& cRawData)
+aclblasStatus_t RunNpuCase(
+    aclblasHandle_t handle, const GemmGroupedBatchedExParam& p, const std::vector<std::vector<uint8_t>>& aRawData,
+    const std::vector<std::vector<uint8_t>>& bRawData, std::vector<std::vector<uint8_t>>& cRawData)
 {
-    return aclblasGemmGroupedBatchedEx_npu(handle, p.transaArray.data(), p.transbArray.data(),
-        p.mArray.data(), p.nArray.data(), p.kArray.data(), p.alphaArray.data(),
-        aRawData, p.Atype, p.ldaArray.data(), bRawData, p.Btype, p.ldbArray.data(),
-        p.betaArray.data(), cRawData, p.Ctype, p.ldcArray.data(),
-        p.groupCount, p.groupSizeArray.data(), p.computeType);
+    return aclblasGemmGroupedBatchedEx_npu(
+        handle, p.transaArray.data(), p.transbArray.data(), p.mArray.data(), p.nArray.data(), p.kArray.data(),
+        p.alphaArray.data(), aRawData, p.Atype, p.ldaArray.data(), bRawData, p.Btype, p.ldbArray.data(),
+        p.betaArray.data(), cRawData, p.Ctype, p.ldcArray.data(), p.groupCount, p.groupSizeArray.data(), p.computeType);
 }
 
-void BuildGoldenInput(const std::vector<std::vector<uint8_t>>& cRawData, aclDataType cType,
+void BuildGoldenInput(
+    const std::vector<std::vector<uint8_t>>& cRawData, aclDataType cType,
     const std::vector<std::vector<float>>& cInitFloat, std::vector<std::vector<float>>& cGolden)
 {
     for (size_t idx = 0; idx < cInitFloat.size(); ++idx) {
@@ -241,13 +233,15 @@ void BuildGoldenInput(const std::vector<std::vector<uint8_t>>& cRawData, aclData
     }
 }
 
-bool VerifyCaseOutput(const GemmGroupedBatchedExParam& p,
-    const std::vector<std::vector<uint8_t>>& cNpuRaw,
+bool VerifyCaseOutput(
+    const GemmGroupedBatchedExParam& p, const std::vector<std::vector<uint8_t>>& cNpuRaw,
     const std::vector<std::vector<float>>& cGolden, const VerifyConfig& cfg)
 {
     bool allPassed = true;
     for (int g = 0; g < p.groupCount; ++g) {
-        if (p.mArray[g] <= 0 || p.nArray[g] <= 0) { continue; }
+        if (p.mArray[g] <= 0 || p.nArray[g] <= 0) {
+            continue;
+        }
         int start = GroupInstanceStart(g, p.groupSizeArray.data());
         for (int inst = 0; inst < p.groupSizeArray[g]; ++inst) {
             int idx = start + inst;
@@ -328,12 +322,9 @@ TEST_F(GemmGroupedBatchedExArch35Test, NullTransaArray)
     std::vector<void*> cPtrs(1, nullptr);
 
     aclblasStatus_t ret = aclblasGemmGroupedBatchedEx(
-        GemmGroupedBatchedExArch35Test::handle_, nullptr, nullptr,
-        &m, &n, &k, &alpha,
-        aPtrs.data(), ACL_FLOAT16, &lda,
-        bPtrs.data(), ACL_FLOAT16, &ldb,
-        &beta, cPtrs.data(), ACL_FLOAT16, &ldc,
-        groupCount, &groupSize, ACLBLAS_COMPUTE_32F);
+        GemmGroupedBatchedExArch35Test::handle_, nullptr, nullptr, &m, &n, &k, &alpha, aPtrs.data(), ACL_FLOAT16, &lda,
+        bPtrs.data(), ACL_FLOAT16, &ldb, &beta, cPtrs.data(), ACL_FLOAT16, &ldc, groupCount, &groupSize,
+        ACLBLAS_COMPUTE_32F);
     EXPECT_EQ(static_cast<int>(ret), static_cast<int>(ACLBLAS_STATUS_INVALID_VALUE));
 }
 
@@ -350,11 +341,8 @@ TEST_F(GemmGroupedBatchedExArch35Test, NullTransbArray_L1E01)
     std::vector<void*> cPtrs(1, nullptr);
 
     aclblasStatus_t ret = aclblasGemmGroupedBatchedEx(
-        handle_, &transa, nullptr, &m, &n, &k, &alpha,
-        aPtrs.data(), ACL_FLOAT16, &lda,
-        bPtrs.data(), ACL_FLOAT16, &ldb,
-        &beta, cPtrs.data(), ACL_FLOAT16, &ldc,
-        groupCount, &groupSize, ACLBLAS_COMPUTE_32F);
+        handle_, &transa, nullptr, &m, &n, &k, &alpha, aPtrs.data(), ACL_FLOAT16, &lda, bPtrs.data(), ACL_FLOAT16, &ldb,
+        &beta, cPtrs.data(), ACL_FLOAT16, &ldc, groupCount, &groupSize, ACLBLAS_COMPUTE_32F);
     EXPECT_EQ(static_cast<int>(ret), static_cast<int>(ACLBLAS_STATUS_INVALID_VALUE));
 }
 
@@ -372,11 +360,8 @@ TEST_F(GemmGroupedBatchedExArch35Test, NullMArray_L1E02)
     std::vector<void*> cPtrs(1, nullptr);
 
     aclblasStatus_t ret = aclblasGemmGroupedBatchedEx(
-        handle_, &transa, &transb, nullptr, &n, &k, &alpha,
-        aPtrs.data(), ACL_FLOAT16, &lda,
-        bPtrs.data(), ACL_FLOAT16, &ldb,
-        &beta, cPtrs.data(), ACL_FLOAT16, &ldc,
-        groupCount, &groupSize, ACLBLAS_COMPUTE_32F);
+        handle_, &transa, &transb, nullptr, &n, &k, &alpha, aPtrs.data(), ACL_FLOAT16, &lda, bPtrs.data(), ACL_FLOAT16,
+        &ldb, &beta, cPtrs.data(), ACL_FLOAT16, &ldc, groupCount, &groupSize, ACLBLAS_COMPUTE_32F);
     EXPECT_EQ(static_cast<int>(ret), static_cast<int>(ACLBLAS_STATUS_INVALID_VALUE));
 }
 
@@ -394,11 +379,8 @@ TEST_F(GemmGroupedBatchedExArch35Test, NullNArray_L1E03)
     std::vector<void*> cPtrs(1, nullptr);
 
     aclblasStatus_t ret = aclblasGemmGroupedBatchedEx(
-        handle_, &transa, &transb, &m, nullptr, &k, &alpha,
-        aPtrs.data(), ACL_FLOAT16, &lda,
-        bPtrs.data(), ACL_FLOAT16, &ldb,
-        &beta, cPtrs.data(), ACL_FLOAT16, &ldc,
-        groupCount, &groupSize, ACLBLAS_COMPUTE_32F);
+        handle_, &transa, &transb, &m, nullptr, &k, &alpha, aPtrs.data(), ACL_FLOAT16, &lda, bPtrs.data(), ACL_FLOAT16,
+        &ldb, &beta, cPtrs.data(), ACL_FLOAT16, &ldc, groupCount, &groupSize, ACLBLAS_COMPUTE_32F);
     EXPECT_EQ(static_cast<int>(ret), static_cast<int>(ACLBLAS_STATUS_INVALID_VALUE));
 }
 
@@ -416,11 +398,8 @@ TEST_F(GemmGroupedBatchedExArch35Test, NullKArray_L1E04)
     std::vector<void*> cPtrs(1, nullptr);
 
     aclblasStatus_t ret = aclblasGemmGroupedBatchedEx(
-        handle_, &transa, &transb, &m, &n, nullptr, &alpha,
-        aPtrs.data(), ACL_FLOAT16, &lda,
-        bPtrs.data(), ACL_FLOAT16, &ldb,
-        &beta, cPtrs.data(), ACL_FLOAT16, &ldc,
-        groupCount, &groupSize, ACLBLAS_COMPUTE_32F);
+        handle_, &transa, &transb, &m, &n, nullptr, &alpha, aPtrs.data(), ACL_FLOAT16, &lda, bPtrs.data(), ACL_FLOAT16,
+        &ldb, &beta, cPtrs.data(), ACL_FLOAT16, &ldc, groupCount, &groupSize, ACLBLAS_COMPUTE_32F);
     EXPECT_EQ(static_cast<int>(ret), static_cast<int>(ACLBLAS_STATUS_INVALID_VALUE));
 }
 
@@ -438,11 +417,8 @@ TEST_F(GemmGroupedBatchedExArch35Test, NullAlphaArray_L1E05)
     std::vector<void*> cPtrs(1, nullptr);
 
     aclblasStatus_t ret = aclblasGemmGroupedBatchedEx(
-        handle_, &transa, &transb, &m, &n, &k, nullptr,
-        aPtrs.data(), ACL_FLOAT16, &lda,
-        bPtrs.data(), ACL_FLOAT16, &ldb,
-        &beta, cPtrs.data(), ACL_FLOAT16, &ldc,
-        groupCount, &groupSize, ACLBLAS_COMPUTE_32F);
+        handle_, &transa, &transb, &m, &n, &k, nullptr, aPtrs.data(), ACL_FLOAT16, &lda, bPtrs.data(), ACL_FLOAT16,
+        &ldb, &beta, cPtrs.data(), ACL_FLOAT16, &ldc, groupCount, &groupSize, ACLBLAS_COMPUTE_32F);
     EXPECT_EQ(static_cast<int>(ret), static_cast<int>(ACLBLAS_STATUS_INVALID_VALUE));
 }
 
@@ -467,11 +443,8 @@ TEST_F(GemmGroupedBatchedExArch35Test, NullLdaArray_L1E07)
     std::vector<void*> cPtrs(1, nullptr);
 
     aclblasStatus_t ret = aclblasGemmGroupedBatchedEx(
-        handle_, &transa, &transb, &m, &n, &k, &alpha,
-        aPtrs.data(), ACL_FLOAT16, nullptr,
-        bPtrs.data(), ACL_FLOAT16, &ldb,
-        &beta, cPtrs.data(), ACL_FLOAT16, &ldc,
-        groupCount, &groupSize, ACLBLAS_COMPUTE_32F);
+        handle_, &transa, &transb, &m, &n, &k, &alpha, aPtrs.data(), ACL_FLOAT16, nullptr, bPtrs.data(), ACL_FLOAT16,
+        &ldb, &beta, cPtrs.data(), ACL_FLOAT16, &ldc, groupCount, &groupSize, ACLBLAS_COMPUTE_32F);
     EXPECT_EQ(static_cast<int>(ret), static_cast<int>(ACLBLAS_STATUS_INVALID_VALUE));
 }
 
@@ -489,11 +462,8 @@ TEST_F(GemmGroupedBatchedExArch35Test, NullLdbArray_L1E08)
     std::vector<void*> cPtrs(1, nullptr);
 
     aclblasStatus_t ret = aclblasGemmGroupedBatchedEx(
-        handle_, &transa, &transb, &m, &n, &k, &alpha,
-        aPtrs.data(), ACL_FLOAT16, &lda,
-        bPtrs.data(), ACL_FLOAT16, nullptr,
-        &beta, cPtrs.data(), ACL_FLOAT16, &ldc,
-        groupCount, &groupSize, ACLBLAS_COMPUTE_32F);
+        handle_, &transa, &transb, &m, &n, &k, &alpha, aPtrs.data(), ACL_FLOAT16, &lda, bPtrs.data(), ACL_FLOAT16,
+        nullptr, &beta, cPtrs.data(), ACL_FLOAT16, &ldc, groupCount, &groupSize, ACLBLAS_COMPUTE_32F);
     EXPECT_EQ(static_cast<int>(ret), static_cast<int>(ACLBLAS_STATUS_INVALID_VALUE));
 }
 
@@ -511,11 +481,8 @@ TEST_F(GemmGroupedBatchedExArch35Test, NullLdcArray_L1E09)
     std::vector<void*> cPtrs(1, nullptr);
 
     aclblasStatus_t ret = aclblasGemmGroupedBatchedEx(
-        handle_, &transa, &transb, &m, &n, &k, &alpha,
-        aPtrs.data(), ACL_FLOAT16, &lda,
-        bPtrs.data(), ACL_FLOAT16, &ldb,
-        &beta, cPtrs.data(), ACL_FLOAT16, nullptr,
-        groupCount, &groupSize, ACLBLAS_COMPUTE_32F);
+        handle_, &transa, &transb, &m, &n, &k, &alpha, aPtrs.data(), ACL_FLOAT16, &lda, bPtrs.data(), ACL_FLOAT16, &ldb,
+        &beta, cPtrs.data(), ACL_FLOAT16, nullptr, groupCount, &groupSize, ACLBLAS_COMPUTE_32F);
     EXPECT_EQ(static_cast<int>(ret), static_cast<int>(ACLBLAS_STATUS_INVALID_VALUE));
 }
 
@@ -532,11 +499,8 @@ TEST_F(GemmGroupedBatchedExArch35Test, NullAarray_L1E10)
     std::vector<void*> cPtrs(1, nullptr);
 
     aclblasStatus_t ret = aclblasGemmGroupedBatchedEx(
-        handle_, &transa, &transb, &m, &n, &k, &alpha,
-        nullptr, ACL_FLOAT16, &lda,
-        bPtrs.data(), ACL_FLOAT16, &ldb,
-        &beta, cPtrs.data(), ACL_FLOAT16, &ldc,
-        groupCount, &groupSize, ACLBLAS_COMPUTE_32F);
+        handle_, &transa, &transb, &m, &n, &k, &alpha, nullptr, ACL_FLOAT16, &lda, bPtrs.data(), ACL_FLOAT16, &ldb,
+        &beta, cPtrs.data(), ACL_FLOAT16, &ldc, groupCount, &groupSize, ACLBLAS_COMPUTE_32F);
     EXPECT_EQ(static_cast<int>(ret), static_cast<int>(ACLBLAS_STATUS_INVALID_VALUE));
 }
 
@@ -553,11 +517,8 @@ TEST_F(GemmGroupedBatchedExArch35Test, NullBarray_L1E11)
     std::vector<void*> cPtrs(1, nullptr);
 
     aclblasStatus_t ret = aclblasGemmGroupedBatchedEx(
-        handle_, &transa, &transb, &m, &n, &k, &alpha,
-        aPtrs.data(), ACL_FLOAT16, &lda,
-        nullptr, ACL_FLOAT16, &ldb,
-        &beta, cPtrs.data(), ACL_FLOAT16, &ldc,
-        groupCount, &groupSize, ACLBLAS_COMPUTE_32F);
+        handle_, &transa, &transb, &m, &n, &k, &alpha, aPtrs.data(), ACL_FLOAT16, &lda, nullptr, ACL_FLOAT16, &ldb,
+        &beta, cPtrs.data(), ACL_FLOAT16, &ldc, groupCount, &groupSize, ACLBLAS_COMPUTE_32F);
     EXPECT_EQ(static_cast<int>(ret), static_cast<int>(ACLBLAS_STATUS_INVALID_VALUE));
 }
 
@@ -581,11 +542,8 @@ TEST_F(GemmGroupedBatchedExArch35Test, NullGroupSize_L1E13)
     std::vector<void*> cPtrs(1, nullptr);
 
     aclblasStatus_t ret = aclblasGemmGroupedBatchedEx(
-        handle_, &transa, &transb, &m, &n, &k, &alpha,
-        aPtrs.data(), ACL_FLOAT16, &lda,
-        bPtrs.data(), ACL_FLOAT16, &ldb,
-        &beta, cPtrs.data(), ACL_FLOAT16, &ldc,
-        groupCount, nullptr, ACLBLAS_COMPUTE_32F);
+        handle_, &transa, &transb, &m, &n, &k, &alpha, aPtrs.data(), ACL_FLOAT16, &lda, bPtrs.data(), ACL_FLOAT16, &ldb,
+        &beta, cPtrs.data(), ACL_FLOAT16, &ldc, groupCount, nullptr, ACLBLAS_COMPUTE_32F);
     EXPECT_EQ(static_cast<int>(ret), static_cast<int>(ACLBLAS_STATUS_INVALID_VALUE));
 }
 
@@ -602,11 +560,8 @@ TEST_F(GemmGroupedBatchedExArch35Test, NegativeGroupCount_L1E14)
     std::vector<void*> cPtrs(1, nullptr);
 
     aclblasStatus_t ret = aclblasGemmGroupedBatchedEx(
-        handle_, &transa, &transb, &m, &n, &k, &alpha,
-        aPtrs.data(), ACL_FLOAT16, &lda,
-        bPtrs.data(), ACL_FLOAT16, &ldb,
-        &beta, cPtrs.data(), ACL_FLOAT16, &ldc,
-        -1, &groupSize, ACLBLAS_COMPUTE_32F);
+        handle_, &transa, &transb, &m, &n, &k, &alpha, aPtrs.data(), ACL_FLOAT16, &lda, bPtrs.data(), ACL_FLOAT16, &ldb,
+        &beta, cPtrs.data(), ACL_FLOAT16, &ldc, -1, &groupSize, ACLBLAS_COMPUTE_32F);
     EXPECT_EQ(static_cast<int>(ret), static_cast<int>(ACLBLAS_STATUS_INVALID_VALUE));
 }
 
@@ -730,6 +685,56 @@ TEST_F(GemmGroupedBatchedExArch35Test, LdbLessThanN_transbC_L1E29)
     ExpectApiStatus(handle_, tc, ACLBLAS_STATUS_INVALID_VALUE);
 }
 
+TEST_F(GemmGroupedBatchedExArch35Test, DeviceScalarArraysRejected)
+{
+    // issue #1954：arch35 alphaArray/betaArray 按 README 契约为 Host 内存数组，Device 数组
+    // 必须在入口 ValidateGroupArrays 处被指针位置校验拒绝并返回明确错误码，覆盖 FP32、
+    // FP16（COMPUTE_16F tiling 路径）与 Complex64 三条 launch 路径及单侧 Device 数组场景。
+    aclblasOperation_t transa = ACLBLAS_OP_N;
+    aclblasOperation_t transb = ACLBLAS_OP_N;
+    int m = 32, n = 32, k = 32;
+    int lda = 32, ldb = 32, ldc = 32;
+    int groupCount = 1;
+    int groupSize = 1;
+    std::vector<const void*> aPtrs(1, nullptr);
+    std::vector<const void*> bPtrs(1, nullptr);
+    std::vector<void*> cPtrs(1, nullptr);
+
+    void* dAlphaArray = nullptr;
+    void* dBetaArray = nullptr;
+    ASSERT_EQ(aclrtMalloc(&dAlphaArray, sizeof(float), ACL_MEM_MALLOC_HUGE_FIRST), ACL_SUCCESS);
+    ASSERT_EQ(aclrtMalloc(&dBetaArray, sizeof(float), ACL_MEM_MALLOC_HUGE_FIRST), ACL_SUCCESS);
+
+    // FP32 path (COMPUTE_32F scalar arrays dereferenced in LaunchFp32Groups)
+    aclblasStatus_t ret = aclblasGemmGroupedBatchedEx(
+        handle_, &transa, &transb, &m, &n, &k, dAlphaArray, aPtrs.data(), ACL_FLOAT, &lda, bPtrs.data(), ACL_FLOAT,
+        &ldb, dBetaArray, cPtrs.data(), ACL_FLOAT, &ldc, groupCount, &groupSize, ACLBLAS_COMPUTE_32F);
+    EXPECT_EQ(static_cast<int>(ret), static_cast<int>(ACLBLAS_STATUS_INVALID_VALUE));
+
+    // FP16 tiling path (COMPUTE_16F scalars dereferenced via ReadScale)
+    ret = aclblasGemmGroupedBatchedEx(
+        handle_, &transa, &transb, &m, &n, &k, dAlphaArray, aPtrs.data(), ACL_FLOAT16, &lda, bPtrs.data(), ACL_FLOAT16,
+        &ldb, dBetaArray, cPtrs.data(), ACL_FLOAT16, &ldc, groupCount, &groupSize, ACLBLAS_COMPUTE_16F);
+    EXPECT_EQ(static_cast<int>(ret), static_cast<int>(ACLBLAS_STATUS_INVALID_VALUE));
+
+    // Complex64 path (aclblasComplex scalars dereferenced in LaunchComplex64Groups)
+    ret = aclblasGemmGroupedBatchedEx(
+        handle_, &transa, &transb, &m, &n, &k, dAlphaArray, aPtrs.data(), ACL_COMPLEX64, &lda, bPtrs.data(),
+        ACL_COMPLEX64, &ldb, dBetaArray, cPtrs.data(), ACL_COMPLEX64, &ldc, groupCount, &groupSize,
+        ACLBLAS_COMPUTE_32F);
+    EXPECT_EQ(static_cast<int>(ret), static_cast<int>(ACLBLAS_STATUS_INVALID_VALUE));
+
+    // Host alphaArray with a Device betaArray only is rejected as well
+    float alphaHost[1] = {1.0f};
+    ret = aclblasGemmGroupedBatchedEx(
+        handle_, &transa, &transb, &m, &n, &k, alphaHost, aPtrs.data(), ACL_FLOAT, &lda, bPtrs.data(), ACL_FLOAT, &ldb,
+        dBetaArray, cPtrs.data(), ACL_FLOAT, &ldc, groupCount, &groupSize, ACLBLAS_COMPUTE_32F);
+    EXPECT_EQ(static_cast<int>(ret), static_cast<int>(ACLBLAS_STATUS_INVALID_VALUE));
+
+    aclrtFree(dAlphaArray);
+    aclrtFree(dBetaArray);
+}
+
 INSTANTIATE_TEST_SUITE_P(
     GemmGroupedBatchedEx, GemmGroupedBatchedExArch35Test,
     ::testing::ValuesIn(GetCasesFromCsv<GemmGroupedBatchedExParam>(ReplaceFileExtension2Csv(__FILE__))),
@@ -756,14 +761,9 @@ TEST_P(GemmGroupedBatchedExArch35Test, CsvDriven)
     std::vector<std::vector<float>> cGolden(totalInst);
     BuildGoldenInput(cRawData, p.Ctype, cInitFloat, cGolden);
     aclblasStatus_t cpuRet = aclblasGemmGroupedBatchedEx_cpu(
-        handle_, p.transaArray.data(), p.transbArray.data(),
-        p.mArray.data(), p.nArray.data(), p.kArray.data(),
-        p.alphaArray.data(),
-        aRawData, p.Atype, p.ldaArray.data(),
-        bRawData, p.Btype, p.ldbArray.data(),
-        p.betaArray.data(),
-        cGolden, p.Ctype, p.ldcArray.data(),
-        p.groupCount, p.groupSizeArray.data(), p.computeType);
+        handle_, p.transaArray.data(), p.transbArray.data(), p.mArray.data(), p.nArray.data(), p.kArray.data(),
+        p.alphaArray.data(), aRawData, p.Atype, p.ldaArray.data(), bRawData, p.Btype, p.ldbArray.data(),
+        p.betaArray.data(), cGolden, p.Ctype, p.ldcArray.data(), p.groupCount, p.groupSizeArray.data(), p.computeType);
 
     EXPECT_EQ(cpuRet, ACLBLAS_STATUS_SUCCESS);
 

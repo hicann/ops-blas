@@ -168,6 +168,26 @@ aclblasStatus_t ValidateGroupArrays(
         OP_LOGE("aclblasGemmGroupedBatchedEx", "a per-group host array is nullptr");
         return ACLBLAS_STATUS_INVALID_VALUE;
     }
+    // issue #1954: arch35 alphaArray/betaArray 按 README 契约为 Host 内存，FP16-I32 tiling、
+    // FP32 与 Complex64 三条 launch 路径均在 Host 按下标解引用同一入参。Device 数组不能在
+    // Host 直接解引用，入口统一做指针位置校验，Device 指针返回明确错误码。
+    bool alphaArrayIsDevice = false;
+    bool betaArrayIsDevice = false;
+    const aclblasStatus_t alphaLocSt = CheckPtrLocation(alphaArray, &alphaArrayIsDevice);
+    if (alphaLocSt != ACLBLAS_STATUS_SUCCESS) {
+        OP_LOGE(
+            "aclblasGemmGroupedBatchedEx", "failed to query alpha location: status=%d", static_cast<int>(alphaLocSt));
+        return alphaLocSt;
+    }
+    const aclblasStatus_t betaLocSt = CheckPtrLocation(betaArray, &betaArrayIsDevice);
+    if (betaLocSt != ACLBLAS_STATUS_SUCCESS) {
+        OP_LOGE("aclblasGemmGroupedBatchedEx", "failed to query beta location: status=%d", static_cast<int>(betaLocSt));
+        return betaLocSt;
+    }
+    if (alphaArrayIsDevice || betaArrayIsDevice) {
+        OP_LOGE("aclblasGemmGroupedBatchedEx", "arch35 alphaArray/betaArray support host pointer only");
+        return ACLBLAS_STATUS_INVALID_VALUE;
+    }
     for (int i = 0; i < groupCount; ++i) {
         aclblasStatus_t status = ValidateOneGroup(
             i, transaArray, transbArray, mArray, nArray, kArray, ldaArray, ldbArray, ldcArray, groupSize);
