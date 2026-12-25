@@ -189,6 +189,9 @@ def main():
         p.error("--timeout must be a positive integer")
     a.output = a.output.resolve()
     a.output.mkdir(parents=True, exist_ok=True)
+    # A failed run or re-summarization must not leave a previous PASS beside new evidence.
+    for report in ("accuracy_summary.json", "accuracy_results.csv"):
+        (a.output / report).unlink(missing_ok=True)
     expected_cases(HERE / "arch35/cher2_test.csv")
     if not a.summarize_only:
         xml = a.output / "accuracy.xml"

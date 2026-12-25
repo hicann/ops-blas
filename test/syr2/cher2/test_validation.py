@@ -10,8 +10,10 @@
 
 import csv
 from pathlib import Path
+import sys
 import tempfile
 import unittest
+from unittest import mock
 import xml.etree.ElementTree as ET
 
 import run_memcheck
@@ -79,6 +81,28 @@ class AccuracyRecordTest(unittest.TestCase):
             f"[ACCURACY] case=TC_L0_001 part=real {self.metrics}\n"
             f"[ACCURACY] case=TC_L0_001 part=imag {imag}\n"
         )
+
+    def check_failed_run(self, summarize_only, error):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            reports = [output / "accuracy_results.csv", output / "accuracy_summary.json"]
+            for report in reports:
+                report.write_text("previous result", encoding="utf-8")
+            xml = output / "accuracy.xml"
+            xml.write_text("<testsuites failures='1'/>", encoding="utf-8")
+            options = ["--summarize-only"] if summarize_only else ["--binary", str(output / "missing_binary")]
+            args = ["verify_accuracy.py", "--output", directory, *options]
+            with mock.patch.object(sys, "argv", args), self.assertRaises(error):
+                verify_accuracy.main()
+            for report in reports:
+                self.assertFalse(report.exists())
+            self.assertEqual(xml.exists(), summarize_only)
+
+    def test_failed_rerun_invalidates_previous_reports(self):
+        self.check_failed_run(False, FileNotFoundError)
+
+    def test_failed_summary_invalidates_previous_reports(self):
+        self.check_failed_run(True, RuntimeError)
 
     def test_duplicate_records(self):
         case = "[CASE] case=TC_L0_001 n=4 alpha_real=1 alpha_imag=0 expected=0\n"
