@@ -76,6 +76,31 @@ class BuildCmakeOptionsTests(unittest.TestCase):
                 self.assertEqual(values[3:8], ["ascend910b3", "", "0", "", ""])
                 self.assertTrue((root / "build/installed").is_file())
 
+    @unittest.skipUnless(shutil.which("ninja"), "Ninja is required")
+    def test_multi_config_install(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            shutil.copyfile(BUILD_SCRIPT, root / "build.sh")
+            (root / "CMakeLists.txt").write_text(
+                """cmake_minimum_required(VERSION 3.20)
+set(CMAKE_CONFIGURATION_TYPES "Debug;Release" CACHE STRING "Configurations for the install test")
+project(config_probe NONE)
+add_custom_target(probe ALL
+    COMMAND ${CMAKE_COMMAND} -E touch "${CMAKE_BINARY_DIR}/built-$<CONFIG>")
+install(FILES "${CMAKE_BINARY_DIR}/built-$<CONFIG>" DESTINATION "${CMAKE_SOURCE_DIR}/installed")
+""",
+                encoding="utf-8",
+            )
+            env = dict(os.environ, ASCEND_HOME_PATH=temporary, CMAKE_GENERATOR="Ninja Multi-Config")
+            result = subprocess.run(
+                ["/bin/bash", "build.sh", "--soc=ascend910b"],
+                cwd=root, env=env, text=True, capture_output=True, timeout=30, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            built = list((root / "build").glob("built-*"))
+            self.assertEqual(len(built), 1)
+            self.assertTrue((root / "installed" / built[0].name).is_file())
+
     def test_default_build(self):
         self.check_configuration(("project", "toolkit"), "lib64/cmake/ASC")
 

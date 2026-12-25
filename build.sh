@@ -463,6 +463,9 @@ else
 fi
 if [ "${ENABLE_PACKAGE}" == "TRUE" ]; then
     cmake --build "${BUILD_DIR}" --target package
+elif grep -qs '^CMAKE_CONFIGURATION_TYPES:[^=]*=.' "${BUILD_DIR}/CMakeCache.txt"; then
+    # Let the generator install the same configuration it built.
+    cmake --build "${BUILD_DIR}" --target install
 else
     cmake --install "${BUILD_DIR}"
 fi
