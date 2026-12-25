@@ -8,8 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#ifndef DOTEX_NPU_WRAPPER_H
-#define DOTEX_NPU_WRAPPER_H
+#pragma once
 
 #include <cstdint>
 #include <cstdlib>
@@ -23,22 +22,28 @@
 // ── Pack float vector -> typed bytes for device transfer ──
 inline std::vector<uint8_t> dotexPackVector(const float* src, int n, int inc, aclDataType dtype)
 {
-    if (src == nullptr || n <= 0) return {};
+    if (src == nullptr || n <= 0)
+        return {};
 
     int absInc = std::abs(inc);
     size_t totalEl = static_cast<size_t>(static_cast<int64_t>(n - 1) * absInc) + 1;
-    size_t elemSz = dtypeByteSize(dtype);
-    std::vector<uint8_t> dst(totalEl * elemSz, 0);
+    const size_t elemSz = dtypeByteSize(dtype);
+    // issue #1955: dtypeByteSize 对未列举 dtype 返回 0，以 1 字节槽兜底，
+    // 零长 buffer 中 reinterpret 写指针属堆越界；仅 4 字节槽允许 float 位型整写，
+    // 1/2 字节槽（INT8 等负向用例）落零填充，与 arch22 dotexPackVector
+    // 口径一致
+    const size_t safeElemSz = (elemSz == 0U) ? 1U : elemSz;
+    std::vector<uint8_t> dst(totalEl * safeElemSz, 0);
 
     for (int64_t i = 0; i < n; i++) {
         int64_t idx = (inc > 0) ? (i * inc) : ((n - 1 - i) * absInc);
         float v = src[idx];
         if (dtype == ACL_FLOAT16) {
-            *reinterpret_cast<uint16_t*>(&dst[idx * elemSz]) = floatToFp16(v);
+            *reinterpret_cast<uint16_t*>(&dst[idx * safeElemSz]) = floatToFp16(v);
         } else if (dtype == ACL_BF16) {
-            *reinterpret_cast<uint16_t*>(&dst[idx * elemSz]) = floatToBf16(v);
-        } else {
-            *reinterpret_cast<float*>(&dst[idx * elemSz]) = v;
+            *reinterpret_cast<uint16_t*>(&dst[idx * safeElemSz]) = floatToBf16(v);
+        } else if (elemSz == sizeof(float)) {
+            *reinterpret_cast<float*>(&dst[idx * safeElemSz]) = v;
         }
     }
     return dst;
@@ -49,21 +54,26 @@ struct DotexNpuMem {
     void* dX = nullptr;
     void* dY = nullptr;
     void* dResult = nullptr;
-    ~DotexNpuMem() {
-        if (dResult) aclrtFree(dResult);
-        if (dY) aclrtFree(dY);
-        if (dX) aclrtFree(dX);
+    ~DotexNpuMem()
+    {
+        if (dResult)
+            aclrtFree(dResult);
+        if (dY)
+            aclrtFree(dY);
+        if (dX)
+            aclrtFree(dX);
     }
 };
 
 // ── Copy a packed typed vector to device ──
-inline aclblasStatus_t dotexCopyToDevice(
-    void*& dPtr, const std::vector<uint8_t>& packed, size_t bytes)
+inline aclblasStatus_t dotexCopyToDevice(void*& dPtr, const std::vector<uint8_t>& packed, size_t bytes)
 {
-    if (packed.empty() || bytes == 0) return ACLBLAS_STATUS_SUCCESS;
+    if (packed.empty() || bytes == 0)
+        return ACLBLAS_STATUS_SUCCESS;
 
     aclError aclRet = aclrtMalloc(&dPtr, bytes, ACL_MEM_MALLOC_HUGE_FIRST);
-    if (aclRet != ACL_SUCCESS) return ACLBLAS_STATUS_ALLOC_FAILED;
+    if (aclRet != ACL_SUCCESS)
+        return ACLBLAS_STATUS_ALLOC_FAILED;
 
     aclRet = aclrtMemcpy(dPtr, bytes, packed.data(), bytes, ACL_MEMCPY_HOST_TO_DEVICE);
     if (aclRet != ACL_SUCCESS) {
@@ -81,21 +91,13 @@ inline aclblasStatus_t dotexCopyToDevice(
 // target dtype, transfers to device, calls aclblasDotEx, reads back result
 // and converts back to float for comparison.
 // ─────────────────────────────────────────────────────────────────────────────
-inline aclblasStatus_t dotexPrepareVector(
-    void*& devicePtr,
-    const float* source,
-    int n,
-    int inc,
-    aclDataType dtype)
+inline aclblasStatus_t dotexPrepareVector(void*& devicePtr, const float* source, int n, int inc, aclDataType dtype)
 {
     const std::vector<uint8_t> packed = dotexPackVector(source, n, inc, dtype);
     return dotexCopyToDevice(devicePtr, packed, packed.size());
 }
 
-inline aclblasStatus_t dotexCopyResultFromDevice(
-    float* result,
-    aclDataType resultType,
-    const void* deviceResult)
+inline aclblasStatus_t dotexCopyResultFromDevice(float* result, aclDataType resultType, const void* deviceResult)
 {
     if (result == nullptr) {
         return ACLBLAS_STATUS_SUCCESS;
@@ -103,53 +105,33 @@ inline aclblasStatus_t dotexCopyResultFromDevice(
 
     aclError aclRet = ACL_SUCCESS;
     if (resultType == ACL_FLOAT) {
-        aclRet = aclrtMemcpy(
-            result,
-            sizeof(float),
-            deviceResult,
-            sizeof(float),
-            ACL_MEMCPY_DEVICE_TO_HOST);
+        aclRet = aclrtMemcpy(result, sizeof(float), deviceResult, sizeof(float), ACL_MEMCPY_DEVICE_TO_HOST);
     } else if (resultType == ACL_FLOAT16) {
         uint16_t halfResult = 0;
-        aclRet = aclrtMemcpy(
-            &halfResult,
-            sizeof(uint16_t),
-            deviceResult,
-            sizeof(uint16_t),
-            ACL_MEMCPY_DEVICE_TO_HOST);
+        aclRet = aclrtMemcpy(&halfResult, sizeof(uint16_t), deviceResult, sizeof(uint16_t), ACL_MEMCPY_DEVICE_TO_HOST);
         if (aclRet != ACL_SUCCESS) {
             return ACLBLAS_STATUS_INTERNAL_ERROR;
         }
         *result = fp16ToFloat(halfResult);
     } else if (resultType == ACL_BF16) {
         uint16_t bf16Result = 0;
-        aclRet = aclrtMemcpy(
-            &bf16Result,
-            sizeof(uint16_t),
-            deviceResult,
-            sizeof(uint16_t),
-            ACL_MEMCPY_DEVICE_TO_HOST);
+        aclRet = aclrtMemcpy(&bf16Result, sizeof(uint16_t), deviceResult, sizeof(uint16_t), ACL_MEMCPY_DEVICE_TO_HOST);
         if (aclRet != ACL_SUCCESS) {
             return ACLBLAS_STATUS_INTERNAL_ERROR;
         }
         *result = bf16ToFloat(bf16Result);
     }
 
-    return aclRet == ACL_SUCCESS
-        ? ACLBLAS_STATUS_SUCCESS
-        : ACLBLAS_STATUS_INTERNAL_ERROR;
+    return aclRet == ACL_SUCCESS ? ACLBLAS_STATUS_SUCCESS : ACLBLAS_STATUS_INTERNAL_ERROR;
 }
 
 inline aclblasStatus_t aclblasDotEx_npu(
-    aclblasHandle_t handle, int n,
-    const float* x, aclDataType xType, int incx,
-    const float* y, aclDataType yType, int incy,
-    float* result, aclDataType resultType, aclDataType executionType)
+    aclblasHandle_t handle, int n, const float* x, aclDataType xType, int incx, const float* y, aclDataType yType,
+    int incy, float* result, aclDataType resultType, aclDataType executionType)
 {
     if (handle == nullptr || n <= 0) {
-        return aclblasDotEx(handle, n,
-            static_cast<const void*>(x), xType, incx,
-            static_cast<const void*>(y), yType, incy,
+        return aclblasDotEx(
+            handle, n, static_cast<const void*>(x), xType, incx, static_cast<const void*>(y), yType, incy,
             static_cast<void*>(result), resultType, executionType);
     }
 
@@ -166,24 +148,14 @@ inline aclblasStatus_t aclblasDotEx_npu(
     }
 
     const size_t resultBytes = dtypeByteSize(resultType);
-    const aclError allocRet =
-        aclrtMalloc(&mem.dResult, resultBytes, ACL_MEM_MALLOC_HUGE_FIRST);
+    const aclError allocRet = aclrtMalloc(&mem.dResult, resultBytes, ACL_MEM_MALLOC_HUGE_FIRST);
     if (allocRet != ACL_SUCCESS) {
         return ACLBLAS_STATUS_ALLOC_FAILED;
     }
 
     ret = aclblasDotEx(
-        handle,
-        n,
-        static_cast<const void*>(mem.dX),
-        xType,
-        incx,
-        static_cast<const void*>(mem.dY),
-        yType,
-        incy,
-        static_cast<void*>(mem.dResult),
-        resultType,
-        executionType);
+        handle, n, static_cast<const void*>(mem.dX), xType, incx, static_cast<const void*>(mem.dY), yType, incy,
+        static_cast<void*>(mem.dResult), resultType, executionType);
 
     const aclError syncRet = aclrtSynchronizeDevice();
     if (ret == ACLBLAS_STATUS_SUCCESS && syncRet != ACL_SUCCESS) {
@@ -195,5 +167,3 @@ inline aclblasStatus_t aclblasDotEx_npu(
 
     return ret;
 }
-
-#endif // DOTEX_NPU_WRAPPER_H
