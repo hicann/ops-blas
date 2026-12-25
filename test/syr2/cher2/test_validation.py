@@ -9,6 +9,10 @@
 """Host-only failure-injection tests for CSV and sanitizer-result validation."""
 
 import csv
+import errno
+import os
+import subprocess
+import sys
 from pathlib import Path
 import sys
 import tempfile
@@ -19,6 +23,172 @@ import xml.etree.ElementTree as ET
 import run_memcheck
 import verify_accuracy
 import verify_performance
+from arch35 import gen_csv
+
+
+class CsvGeneratorTest(unittest.TestCase):
+    def generate(self, cases, baseline):
+        script = Path(__file__).parent / "arch35" / "gen_csv.py"
+        return subprocess.run(
+            [sys.executable, str(script), "--out", str(cases), "--baseline-out", str(baseline)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_existing_output_is_preserved(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cases = Path(folder) / "cases.csv"
+            cases.write_bytes(b"original")
+            link = Path(folder) / "link.csv"
+            os.link(cases, link)
+            for baseline in (cases, link):
+                with self.subTest(baseline=baseline):
+                    result = self.generate(cases, baseline)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn("--baseline-out", result.stderr)
+                    self.assertEqual(cases.read_bytes(), b"original")
+
+    def test_new_case_alias_leaves_no_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cases = Path(folder) / "cases.csv"
+            alias = Path(folder) / "CASES.csv"
+            cases.touch()
+            insensitive = alias.exists()
+            cases.unlink()
+            result = self.generate(cases, alias)
+            if insensitive:
+                self.assertEqual(result.returncode, 2)
+                self.assertFalse(cases.exists())
+            else:
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(cases.samefile(alias))
+
+    def test_internal_collision_preserves_existing_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cases = Path(folder) / "cases.csv"
+            cases.write_bytes(b"original")
+            alias = Path(folder) / "link.csv"
+            os.link(cases, alias)
+            self.assertFalse(gen_csv.write_csv_files(cases, alias, [], []))
+            self.assertEqual(cases.read_bytes(), b"original")
+            self.assertTrue(alias.samefile(cases))
+
+    def test_internal_collision_removes_new_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cases = Path(folder) / "cases.csv"
+            self.assertFalse(gen_csv.write_csv_files(cases, cases, [], []))
+            self.assertFalse(cases.exists())
+
+    def test_baseline_open_failure_reports_error_and_allows_retry(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cases = Path(folder) / "cases.csv"
+            baseline = Path(folder) / "missing" / "baseline.csv"
+            result = self.generate(cases, baseline)
+            self.assertFalse(cases.exists())
+            self.assertEqual(result.returncode, 2)
+            self.assertIn(str(baseline), result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+            baseline.parent.mkdir()
+            self.assertEqual(self.generate(cases, baseline).returncode, 0)
+            self.assertTrue(cases.is_file())
+
+    def test_identity_failure_closes_output(self):
+        with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryFile(mode="w") as stream:
+            cases = Path(folder) / "cases.csv"
+            fail_stat = mock.patch.object(gen_csv.os, "fstat", side_effect=OSError("stat failed"))
+            with mock.patch("builtins.open", return_value=stream), fail_stat:
+                with self.assertRaisesRegex(OSError, "stat failed"), gen_csv.csv_output(cases):
+                    self.fail("output was yielded before its identity was checked")
+            self.assertTrue(stream.closed)
+
+    @unittest.skipUnless(os.name == "posix", "requires a per-process file size limit")
+    def test_case_file_limit_preserves_both_outputs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cases = Path(folder) / "cases.csv"
+            baseline = Path(folder) / "baseline.csv"
+            cases.write_bytes(b"previous cases")
+            baseline.write_bytes(b"id,gpu_ms\nprevious,1.23\n")
+            script = Path(__file__).parent / "arch35" / "gen_csv.py"
+            limit = (
+                "import resource, runpy, sys\n"
+                "key = resource.RLIMIT_FSIZE\n"
+                "resource.setrlimit(key, (65536, resource.getrlimit(key)[1]))\n"
+                "sys.argv = sys.argv[1:]\n"
+                "runpy.run_path(sys.argv[0], run_name='__main__')"
+            )
+            result = subprocess.run(
+                [sys.executable, "-c", limit, str(script), "--out", str(cases), "--baseline-out", str(baseline)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn(f"[Errno {errno.EFBIG}]", result.stderr)
+            self.assertEqual(cases.read_bytes(), b"previous cases")
+            self.assertEqual(baseline.read_bytes(), b"id,gpu_ms\nprevious,1.23\n")
+            self.assertEqual(set(Path(folder).iterdir()), {cases, baseline})
+
+    def test_baseline_row_error_preserves_old_files_and_removes_new_files(self):
+        invalid_cell = mock.MagicMock()
+        invalid_cell.__str__.side_effect = csv.Error("invalid cell")
+        row = dict.fromkeys(gen_csv.BASELINE_COLS, 1)
+        row.update(uplo="ACLBLAS_UPPER", n=invalid_cell)
+        for existing in (False, True):
+            with self.subTest(existing=existing), tempfile.TemporaryDirectory() as folder:
+                cases = Path(folder) / "cases.csv"
+                baseline = Path(folder) / "baseline.csv"
+                if existing:
+                    cases.write_bytes(b"old cases")
+                baseline.write_bytes(b"old baseline")
+                with self.assertRaisesRegex(csv.Error, "invalid cell"):
+                    gen_csv.write_csv_files(cases, baseline, [], [row])
+                self.assertEqual(baseline.read_bytes(), b"old baseline")
+                self.assertEqual(cases.exists(), existing)
+                if existing:
+                    self.assertEqual(cases.read_bytes(), b"old cases")
+
+    def test_second_rename_failure_restores_cases(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cases = Path(folder) / "cases.csv"
+            baseline = Path(folder) / "baseline.csv"
+            cases.write_bytes(b"old cases")
+            baseline.write_bytes(b"old baseline")
+            rename = os.replace
+
+            def fail_baseline(source, destination):
+                if Path(destination) == baseline.resolve():
+                    raise OSError("cannot replace baseline")
+                rename(source, destination)
+
+            with mock.patch.object(gen_csv.os, "replace", side_effect=fail_baseline):
+                with self.assertRaisesRegex(OSError, "cannot replace baseline"):
+                    gen_csv.write_csv_files(cases, baseline, [], [])
+            self.assertEqual(cases.read_bytes(), b"old cases")
+            self.assertEqual(baseline.read_bytes(), b"old baseline")
+            self.assertEqual(set(Path(folder).iterdir()), {cases, baseline})
+
+    def test_replaced_output_is_not_removed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cases = Path(folder) / "cases.csv"
+            replacement = Path(folder) / "replacement.csv"
+            replacement.write_bytes(b"original")
+            with self.assertRaisesRegex(OSError, "write failed"):
+                with gen_csv.csv_output(cases):
+                    replacement.replace(cases)
+                    raise OSError("write failed")
+            self.assertEqual(cases.read_bytes(), b"original")
+
+    def test_separate_outputs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cases = Path(folder) / "cases.csv"
+            baseline = Path(folder) / "baseline.csv"
+            self.assertEqual(self.generate(cases, baseline).returncode, 0)
+            for path, has_gpu_time in ((cases, False), (baseline, True)):
+                with path.open(newline="") as stream:
+                    reader = csv.reader(stream)
+                    self.assertEqual("gpu_ms" in next(reader), has_gpu_time)
+                    self.assertTrue(next(reader))
 
 
 class CsvIntegrityTest(unittest.TestCase):

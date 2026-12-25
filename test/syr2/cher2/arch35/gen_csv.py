@@ -38,8 +38,11 @@ import csv
 import logging
 import os
 import random
+import stat
 import sys
+from contextlib import contextmanager
 from dataclasses import dataclass
+from tempfile import TemporaryDirectory
 from typing import Optional
 
 # ---- 尺寸池 ----
@@ -305,24 +308,98 @@ def validate_performance_rows(pf_rows):
             raise RuntimeError(f"性能用例 alpha 异常: {r['case_name']}")
 
 
+class SameOutputError(ValueError):
+    """The two CSV paths refer to the same open file."""
+
+
+@contextmanager
+def csv_output(path):
+    created = not os.path.lexists(path)
+    identity = None
+    finished = False
+    try:
+        with open(path, "x" if created else "a", newline="") as stream:
+            identity = os.fstat(stream.fileno())
+        if not stat.S_ISREG(identity.st_mode):
+            raise OSError(f"not a regular CSV output: {path}")
+        yield identity
+        finished = True
+    finally:
+        if not finished and created and identity is not None:
+            remove_created_file(path, identity)
+
+
+def remove_created_file(path, identity):
+    try:
+        if os.path.samestat(identity, os.lstat(path)):
+            os.remove(path)
+    except FileNotFoundError:
+        return
+
+
+def check_destination(path, identity, staged):
+    if not os.path.samestat(identity, os.lstat(path)):
+        raise OSError(f"CSV output changed while generating data: {path}")
+    os.chmod(staged, identity.st_mode & 0o777)
+
+
+def publish_csv_files(out, bl_out, staged_cases, staged_baseline):
+    # Each rename is atomic. Keep the original inode until both renames succeed.
+    previous = staged_cases + ".previous"
+    os.link(out, previous)
+    staged_id = os.lstat(staged_cases)
+    os.replace(staged_cases, out)
+    try:
+        os.replace(staged_baseline, bl_out)
+    except OSError:
+        if os.path.samestat(staged_id, os.lstat(out)):
+            os.replace(previous, out)
+        raise
+
+
+def stage_csv_files(out, bl_out, case_id, baseline_id, rows, pf_rows):
+    with TemporaryDirectory(dir=os.path.dirname(out)) as case_dir, TemporaryDirectory(
+        dir=os.path.dirname(bl_out)
+    ) as baseline_dir:
+        staged_cases = os.path.join(case_dir, "cases.csv")
+        staged_baseline = os.path.join(baseline_dir, "baseline.csv")
+        with open(staged_cases, "x", newline="") as cases, open(staged_baseline, "x", newline="") as baseline:
+            write_csv_rows(cases, baseline, rows, pf_rows)
+        check_destination(out, case_id, staged_cases)
+        check_destination(bl_out, baseline_id, staged_baseline)
+        publish_csv_files(out, bl_out, staged_cases, staged_baseline)
+
+
 def write_csv_files(out, bl_out, rows, pf_rows):
-    with open(out, "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=FIELDS)
-        w.writeheader()
-        for r in rows:
-            w.writerow(r)
+    out = os.path.realpath(out)
+    bl_out = os.path.realpath(bl_out)
+    try:
+        with csv_output(out) as case_id, csv_output(bl_out) as baseline_id:
+            if os.path.samestat(case_id, baseline_id):
+                raise SameOutputError
+            stage_csv_files(out, bl_out, case_id, baseline_id, rows, pf_rows)
+    except SameOutputError:
+        return False
+    return True
+
+
+def write_csv_rows(cases, baseline, rows, pf_rows):
+    w = csv.DictWriter(cases, fieldnames=FIELDS)
+    w.writeheader()
+    for r in rows:
+        w.writerow(r)
 
     # gpu_baseline.csv：覆盖全部 PF 用例，gpu_ms 待基线测试后回填；前 4 条为任务书典型 case
-    with open(bl_out, "w", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(["id"] + BASELINE_COLS + ["gpu_ms"])
-        for i, r in enumerate(pf_rows):
-            prefix = "cher2-base" if i < len(DOC_CASES) else "cher2-perf"
-            w.writerow(
-                [f"{prefix}-{i:03d}"]
-                + [r[c].replace("ACLBLAS_", "") if c == "uplo" else r[c] for c in BASELINE_COLS]
-                + [""]
-            )
+    w = csv.writer(baseline)
+    w.writerow(["id"] + BASELINE_COLS + ["gpu_ms"])
+    for i, r in enumerate(pf_rows):
+        prefix = "cher2-base" if i < len(DOC_CASES) else "cher2-perf"
+        w.writerow(
+            [f"{prefix}-{i:03d}"]
+            + [r[c].replace("ACLBLAS_", "") if c == "uplo" else r[c] for c in BASELINE_COLS]
+            + [""]
+        )
+
 
 
 def main():
@@ -343,6 +420,10 @@ def main():
     here = os.path.dirname(os.path.abspath(__file__))
     out = args.out or os.path.join(here, "cher2_test.csv")
     bl_out = args.baseline_out or os.path.join(here, "gpu_baseline.csv")
+    if os.path.normcase(os.path.realpath(out)) == os.path.normcase(os.path.realpath(bl_out)):
+        ap.error("--out and --baseline-out must refer to different files")
+    if os.path.exists(out) and os.path.exists(bl_out) and os.path.samefile(out, bl_out):
+        ap.error("--out and --baseline-out must refer to different files")
     if args.dist == "mixed":
         logging.info("[提示] 正态分布依赖 ops-blas 测试工程扩展（另行任务），本次以均匀分布生成")
 
@@ -361,7 +442,12 @@ def main():
     acc_rows = [r for r in g.rows if not r["case_name"].startswith("TC_PF")]
     pf_rows = [r for r in g.rows if r["case_name"].startswith("TC_PF")]
     validate_performance_rows(pf_rows)
-    write_csv_files(out, bl_out, g.rows, pf_rows)
+    try:
+        written = write_csv_files(out, bl_out, g.rows, pf_rows)
+    except (OSError, csv.Error) as error:
+        ap.error(f"cannot write CSV outputs: {error}")
+    if not written:
+        ap.error("--out and --baseline-out must refer to different files")
 
     from collections import Counter
 
