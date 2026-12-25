@@ -172,6 +172,35 @@ restore_permissions() {
   DIRS_GRANTED_WRITE=()
 }
 
+check_destinations() {
+  local mode="$1" destination="$2" source target
+  shift 2
+  for source in "$@"; do
+    target="${destination}/${source##*/}"
+    if [ "${mode}" = "files" ]; then
+      # The library and header loops copy regular files only.
+      [ -f "${source}" ] || continue
+    elif [ -d "${source}" ] && [ ! -L "${source}" ]; then
+      # cp -r merges existing directories, including their hidden entries.
+      if [ -L "${target}" ] || { [ -e "${target}" ] && [ ! -d "${target}" ]; }; then
+        logandprint "[ERROR]: Directory destination conflict: ${target}" >&2
+        return 1
+      fi
+      if [ -d "${target}" ]; then
+        check_destinations recursive "${target}" "${source}"/* "${source}"/.[!.]* "${source}"/..?* || return 1
+      fi
+      continue
+    elif [ ! -e "${source}" ] && [ ! -L "${source}" ]; then
+      continue
+    fi
+    if [ -d "${target}" ]; then
+      logandprint "[ERROR]: File destination is a directory: ${target}" >&2
+      return 1
+    fi
+  done
+  return 0
+}
+
 do_install() {
   local target_dir
   target_dir=$(get_target_version_dir)
@@ -239,6 +268,11 @@ do_install() {
   if [ -L "${target_include}" ]; then
     real_include="$(readlink -f "${target_include}")"
   fi
+
+  # Reject file/directory conflicts before replacing any installed library.
+  check_destinations files "${real_lib64}" "${src_lib64}"/*.so || return 1
+  check_destinations files "${real_include}" "${src_include}"/*.h || return 1
+  check_destinations recursive "${target_info}" "${src_info}"/* || return 1
 
   # 临时授予写权限（参考 ops-nn 的 reset_mod_dirs 机制）
   grant_write_if_needed "${target_dir}"

@@ -77,6 +77,24 @@ def create_package(tmp_path, scenario):
     return script, libraries, header
 
 
+def prepare_package_entries(script, libraries, scenario):
+    if scenario == "library_conflict":
+        shutil.copyfile(libraries / "libops_blas_fixture.so", libraries / "z_extra.so")
+    elif scenario == "metadata_conflict":
+        (script.parent / "version.info").write_text("version=1")
+    elif scenario in ("directory_conflict", "symlink_conflict"):
+        (script.parent / "details").mkdir()
+    elif scenario in ("nested_conflict", "nested_file_conflict", "merge_directory"):
+        details = script.parent / "details"
+        details.mkdir()
+        if scenario == "nested_conflict":
+            (details / ".data").mkdir()
+        else:
+            (details / ".data").write_text("new")
+    elif scenario == "copy_failure":
+        (script.parent / "details").write_text("installed")
+
+
 def create_readonly_destination(tmp_path, scenario, header_name):
     prefix = tmp_path / "destination"
     version = prefix / "cann"
@@ -90,27 +108,57 @@ def create_readonly_destination(tmp_path, scenario, header_name):
     ]
     for directory in directories:
         directory.mkdir(parents=True, exist_ok=True)
-    if scenario == "copy_failure":
-        # Real cp cannot replace an existing directory by the source header file.
+    info = version / "share/info/ops_blas"
+    if scenario == "header_conflict":
         (version / "include" / header_name).mkdir()
+    elif scenario == "library_conflict":
+        (version / "lib64/z_extra.so").mkdir()
+    elif scenario == "metadata_conflict":
+        (info / "version.info").mkdir()
+    elif scenario == "directory_conflict":
+        (info / "details").write_text("installed")
+    elif scenario == "symlink_conflict":
+        (info / "details").symlink_to("absent")
+    elif scenario in ("nested_conflict", "nested_file_conflict", "merge_directory"):
+        details = info / "details"
+        details.mkdir()
+        if scenario == "nested_file_conflict":
+            (details / ".data").mkdir()
+        else:
+            (details / ".data").write_text("installed")
+    elif scenario == "copy_failure":
+        # A same-inode copy fails in cp after the type checks and library copy.
+        os.link(tmp_path / "package/share/info/ops_blas/details", info / "details")
+    if scenario.endswith("_conflict"):
+        (version / "lib64/libops_blas_fixture.so").write_bytes(b"previous")
     for directory in directories:
         directory.chmod(0o500)
     return prefix, version, directories
 
 
 def assert_install_result(run, scenario, fixture):
-    assert run.returncode == (0 if scenario == "success" else 1), (
-        run.stdout + run.stderr
-    )
-    if scenario == "copy_failure":
-        assert "directory" in run.stderr
+    success = scenario in ("success", "merge_directory")
+    assert run.returncode == (0 if success else 1), run.stdout + run.stderr
+    if scenario.endswith("_conflict"):
+        previous = fixture.version / "lib64/libops_blas_fixture.so"
+        assert previous.read_bytes() == b"previous"
+        assert not (fixture.version / "include" / fixture.header.name).is_file()
+        if scenario in ("directory_conflict", "symlink_conflict", "nested_conflict"):
+            assert "Directory destination conflict" in run.stderr
+        else:
+            assert "File destination is a directory" in run.stderr
+    if scenario == "merge_directory":
+        data = fixture.version / "share/info/ops_blas/details/.data"
+        assert data.read_text() == "new"
     for directory in fixture.directories:
         assert stat.S_IMODE(directory.stat().st_mode) == 0o500, (
             scenario,
             directory,
             run.stdout + run.stderr,
         )
-    if scenario == "success":
+    if scenario == "copy_failure":
+        assert "details" in run.stderr
+    if success or scenario == "copy_failure":
         assert (fixture.version / "lib64/libops_blas_fixture.so").read_bytes() == (
             fixture.libraries / "libops_blas_fixture.so"
         ).read_bytes()
@@ -152,11 +200,27 @@ def test_missing_public_header_is_rejected_before_install(tmp_path, missing):
     assert not (prefix / "cann").exists()
 
 
-@pytest.mark.parametrize("scenario", ["copy_failure", "success", "missing_library"])
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "header_conflict",
+        "library_conflict",
+        "metadata_conflict",
+        "directory_conflict",
+        "symlink_conflict",
+        "nested_conflict",
+        "nested_file_conflict",
+        "merge_directory",
+        "copy_failure",
+        "success",
+        "missing_library",
+    ],
+)
 def test_complete_install_cli_restores_owner_permission_on_every_exit(
     tmp_path, scenario
 ):
     script, libraries, header = create_package(tmp_path, scenario)
+    prepare_package_entries(script, libraries, scenario)
     prefix, version, directories = create_readonly_destination(
         tmp_path, scenario, header.name
     )
