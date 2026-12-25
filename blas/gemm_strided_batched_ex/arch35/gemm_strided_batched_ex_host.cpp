@@ -390,9 +390,7 @@ static aclblasStatus_t ValidateDtype(const GemmStridedProblem& p)
     }
     if ((p.dtypeCase == GEMM_STRIDED_DTYPE_INT8_I32 || p.dtypeCase == GEMM_STRIDED_DTYPE_INT8_F32) &&
         p.k > MAX_INT8_K_WITH_I32_ACCUMULATION) {
-        OP_LOGE(
-            OP_NAME, "INT8 k=%d exceeds INT32 Cube accumulation limit=%d", p.k,
-            MAX_INT8_K_WITH_I32_ACCUMULATION);
+        OP_LOGE(OP_NAME, "INT8 k=%d exceeds INT32 Cube accumulation limit=%d", p.k, MAX_INT8_K_WITH_I32_ACCUMULATION);
         return ACLBLAS_STATUS_NOT_SUPPORTED;
     }
     return ACLBLAS_STATUS_SUCCESS;
@@ -923,6 +921,25 @@ aclblasStatus_t aclblasGemmStridedBatchedEx(
     aclblasStatus_t status = ValidateBasic(handle, p, alpha, beta);
     if (status != ACLBLAS_STATUS_SUCCESS) {
         return status;
+    }
+    // issue #1953: arch35 alpha/beta 仅支持 Host 指针（README "Host 内存"契约）。Device 指针
+    // 不能在 Host 直接解引用，先经指针位置校验，Device 指针返回明确错误码（与 arch22 口径
+    // 一致）。校验位于 LoadScalars 与退化 shape 快速返回之前，保证所有路径先被拦截。
+    bool alphaIsDevice = false;
+    bool betaIsDevice = false;
+    const aclblasStatus_t alphaLocSt = CheckPtrLocation(alpha, &alphaIsDevice);
+    if (alphaLocSt != ACLBLAS_STATUS_SUCCESS) {
+        OP_LOGE(OP_NAME, "alpha/beta pointer location query failed, st=%d", static_cast<int>(alphaLocSt));
+        return alphaLocSt;
+    }
+    const aclblasStatus_t betaLocSt = CheckPtrLocation(beta, &betaIsDevice);
+    if (betaLocSt != ACLBLAS_STATUS_SUCCESS) {
+        OP_LOGE(OP_NAME, "alpha/beta pointer location query failed, st=%d", static_cast<int>(betaLocSt));
+        return betaLocSt;
+    }
+    if (alphaIsDevice || betaIsDevice) {
+        OP_LOGE(OP_NAME, "arch35 alpha/beta support host pointer only");
+        return ACLBLAS_STATUS_INVALID_VALUE;
     }
     LoadScalars(p, alpha, beta);
     if (m == 0 || n == 0 || batchCount == 0) {
