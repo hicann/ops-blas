@@ -523,16 +523,24 @@ uint64_t CaxpySegmentStorageOffset(uint64_t totalN, uint64_t segmentStart, uint6
     return increment > 0 ? segmentStart * absIncrement : (totalN - segmentStart - segmentN) * absIncrement;
 }
 
-void LaunchCaxpyStridedPipelined(const CaxpyExecution& execution, uint8_t* x, uint8_t* y, uint32_t blocks)
+aclblasStatus_t LaunchCaxpyStridedPipelined(const CaxpyExecution& execution, uint8_t* x, uint8_t* y, uint32_t blocks)
 {
+    // issue #1975: 发射失败不再静默返回 SUCCESS（对齐 arch35 caxpy 口径）
     if (execution.kernelVariant == CaxpyKernelVariant::STRIDED_SHARED_PIPELINED_ATOMIC ||
         execution.kernelVariant == CaxpyKernelVariant::STRIDED_SHARED_PIPELINED_SCALAR_TAIL) {
-        caxpy_strided_shared_kernel_do(
+        const aclError launchErr = caxpy_strided_shared_kernel_do(
             x, execution.maskDevice, y, nullptr, execution.tilingDevice, blocks, execution.stream);
-        return;
+        CHECK_RET(launchErr == ACL_SUCCESS,
+                  LOG_PRINT("caxpy_strided_shared_kernel_do launch failed. ERROR: %d\n", static_cast<int>(launchErr));
+                  return ACLBLAS_STATUS_EXECUTION_FAILED);
+        return ACLBLAS_STATUS_SUCCESS;
     }
-    caxpy_strided_disjoint_kernel_do(
+    const aclError launchErr = caxpy_strided_disjoint_kernel_do(
         x, execution.maskDevice, y, nullptr, execution.tilingDevice, blocks, execution.stream);
+    CHECK_RET(launchErr == ACL_SUCCESS,
+              LOG_PRINT("caxpy_strided_disjoint_kernel_do launch failed. ERROR: %d\n", static_cast<int>(launchErr));
+              return ACLBLAS_STATUS_EXECUTION_FAILED);
+    return ACLBLAS_STATUS_SUCCESS;
 }
 
 aclblasStatus_t LaunchCaxpyStridedSegment(
@@ -550,12 +558,16 @@ aclblasStatus_t LaunchCaxpyStridedSegment(
     auto* segmentX = const_cast<aclblasComplex*>(x + xOffset);
     auto* segmentY = y + yOffset;
     if (scalar) {
-        caxpy_strided_scalar_kernel_do(
+        const aclError launchErr = caxpy_strided_scalar_kernel_do(
             reinterpret_cast<uint8_t*>(segmentX), reinterpret_cast<uint8_t*>(segmentY), execution.tilingDevice, blocks,
             execution.stream);
+        CHECK_RET(launchErr == ACL_SUCCESS,
+                  LOG_PRINT("caxpy_strided_scalar_kernel_do launch failed. ERROR: %d\n", static_cast<int>(launchErr));
+                  return ACLBLAS_STATUS_EXECUTION_FAILED);
     } else {
-        LaunchCaxpyStridedPipelined(
+        const aclblasStatus_t pipelinedRet = LaunchCaxpyStridedPipelined(
             execution, reinterpret_cast<uint8_t*>(segmentX), reinterpret_cast<uint8_t*>(segmentY), blocks);
+        CHECK_RET(pipelinedRet == ACLBLAS_STATUS_SUCCESS, return pipelinedRet);
     }
     return ACLBLAS_STATUS_SUCCESS;
 }
@@ -580,22 +592,30 @@ aclblasStatus_t LaunchCaxpy(
         const aclblasStatus_t status = UploadTiling(execution, tiling);
         CHECK_RET(status == ACLBLAS_STATUS_SUCCESS, return status);
         if (execution.kernelVariant == CaxpyKernelVariant::STRIDED_SCALAR) {
-            caxpy_strided_scalar_kernel_do(
+            const aclError launchErr = caxpy_strided_scalar_kernel_do(
                 const_cast<uint8_t*>(reinterpret_cast<const uint8_t*>(x)), reinterpret_cast<uint8_t*>(y),
                 execution.tilingDevice, blocks, execution.stream);
+            CHECK_RET(
+                launchErr == ACL_SUCCESS,
+                LOG_PRINT("caxpy_strided_scalar_kernel_do launch failed. ERROR: %d\n", static_cast<int>(launchErr));
+                return ACLBLAS_STATUS_EXECUTION_FAILED);
         } else {
-            LaunchCaxpyStridedPipelined(
+            const aclblasStatus_t pipelinedRet = LaunchCaxpyStridedPipelined(
                 execution, const_cast<uint8_t*>(reinterpret_cast<const uint8_t*>(x)), reinterpret_cast<uint8_t*>(y),
                 blocks);
+            CHECK_RET(pipelinedRet == ACLBLAS_STATUS_SUCCESS, return pipelinedRet);
         }
         return ACLBLAS_STATUS_SUCCESS;
     }
     const aclblasStatus_t status = UploadTiling(execution, execution.tiling);
     CHECK_RET(status == ACLBLAS_STATUS_SUCCESS, return status);
-    caxpy_kernel_do(
+    const aclError launchErr = caxpy_kernel_do(
         execution.packX ? buffers.x : const_cast<uint8_t*>(reinterpret_cast<const uint8_t*>(x)), execution.maskDevice,
         execution.packY ? buffers.y : reinterpret_cast<uint8_t*>(y), nullptr, execution.tilingDevice,
         execution.numBlocks, execution.stream);
+    CHECK_RET(launchErr == ACL_SUCCESS,
+              LOG_PRINT("caxpy_kernel_do launch failed. ERROR: %d\n", static_cast<int>(launchErr));
+              return ACLBLAS_STATUS_EXECUTION_FAILED);
     return ACLBLAS_STATUS_SUCCESS;
 }
 

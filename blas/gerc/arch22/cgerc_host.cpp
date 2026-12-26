@@ -23,7 +23,7 @@
 #include "common/helper/aclblas_handle_internal.h"
 #include "common/helper/host_utils.h"
 
-void cgerc_kernel_do(
+aclError cgerc_kernel_do(
     uint8_t* d_x, uint8_t* d_y, uint8_t* d_offset, uint8_t* d_A, uint8_t* work_space, uint8_t* tiling_gm,
     uint32_t num_blocks, void* stream);
 
@@ -175,18 +175,25 @@ static aclblasStatus_t DispatchCgercKernel(
 {
     aclblasStatus_t dispatchStatus = ACLBLAS_STATUS_SUCCESS;
     try {
-        cgerc_kernel_do(
+        // issue #1975: 发射失败不再静默（对齐 arch35 cgeru 口径）；发射失败时走统一错误
+        // 清理路径（释放已获取的设备缓冲后返回）
+        const aclError launchErr = cgerc_kernel_do(
             reinterpret_cast<uint8_t*>(const_cast<aclblasComplex*>(x)),
             reinterpret_cast<uint8_t*>(const_cast<aclblasComplex*>(y)), offsetDevice, reinterpret_cast<uint8_t*>(A),
             workspaceDevice, tilingDevice, numBlocks, useStream);
-        aclError aclRet = aclrtSynchronizeStream(useStream);
-        CHECK_RET(aclRet == ACL_SUCCESS, OP_LOGE("aclblasCgerc", "aclrtSynchronizeStream failed: %d", aclRet);
-                  dispatchStatus = ACLBLAS_STATUS_INTERNAL_ERROR);
-        if (dispatchStatus == ACLBLAS_STATUS_SUCCESS) {
-            aclrtFree(offsetDevice);
-            aclrtFree(workspaceDevice);
-            aclrtFree(tilingDevice);
-            return ACLBLAS_STATUS_SUCCESS;
+        if (launchErr != ACL_SUCCESS) {
+            OP_LOGE("aclblasCgerc", "cgerc_kernel_do launch failed: %d", static_cast<int>(launchErr));
+            dispatchStatus = ACLBLAS_STATUS_EXECUTION_FAILED;
+        } else {
+            aclError aclRet = aclrtSynchronizeStream(useStream);
+            CHECK_RET(aclRet == ACL_SUCCESS, OP_LOGE("aclblasCgerc", "aclrtSynchronizeStream failed: %d", aclRet);
+                      dispatchStatus = ACLBLAS_STATUS_INTERNAL_ERROR);
+            if (dispatchStatus == ACLBLAS_STATUS_SUCCESS) {
+                aclrtFree(offsetDevice);
+                aclrtFree(workspaceDevice);
+                aclrtFree(tilingDevice);
+                return ACLBLAS_STATUS_SUCCESS;
+            }
         }
     } catch (const std::exception&) {
         OP_LOGE("aclblasCgerc", "host exception in kernel dispatch path");

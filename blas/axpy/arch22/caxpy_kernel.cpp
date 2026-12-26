@@ -18,6 +18,7 @@
 #endif
 #endif
 
+#include "acl/acl.h"
 #include "kernel_operator.h"
 #include "c_api/asc_simd.h"
 #include "caxpy_tiling_data.h"
@@ -823,22 +824,29 @@ DEFINE_CAXPY_STRIDED_KERNEL(caxpy_strided_shared, caxpy_strided_shared_run)
 DEFINE_CAXPY_STRIDED_KERNEL(caxpy_strided_disjoint, caxpy_strided_disjoint_run)
 #undef DEFINE_CAXPY_STRIDED_KERNEL
 
-void caxpy_kernel_do(
+aclError caxpy_kernel_do(
     GM_ADDR x, GM_ADDR maskBuf, GM_ADDR y, GM_ADDR workSpace, GM_ADDR tilingGm, uint32_t numBlocks, void* stream)
 {
+    // 发射前清线程级残留错误，保证返回值只上报本次发射自身的失败（issue #1181 先例）
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     caxpy<<<numBlocks, nullptr, stream>>>((float*)x, (uint32_t*)maskBuf, (float*)y, (float*)tilingGm);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }
 
-void caxpy_strided_shared_kernel_do(
+aclError caxpy_strided_shared_kernel_do(
     GM_ADDR x, GM_ADDR maskBuf, GM_ADDR y, GM_ADDR workSpace, GM_ADDR tilingGm, uint32_t numBlocks, void* stream)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     caxpy_strided_shared<<<numBlocks, nullptr, stream>>>((float*)x, (uint32_t*)maskBuf, (float*)y, (float*)tilingGm);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }
 
-void caxpy_strided_disjoint_kernel_do(
+aclError caxpy_strided_disjoint_kernel_do(
     GM_ADDR x, GM_ADDR maskBuf, GM_ADDR y, GM_ADDR workSpace, GM_ADDR tilingGm, uint32_t numBlocks, void* stream)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     caxpy_strided_disjoint<<<numBlocks, nullptr, stream>>>((float*)x, (uint32_t*)maskBuf, (float*)y, (float*)tilingGm);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }
 
 #if __DAV_C220_VEC__
@@ -913,7 +921,9 @@ extern "C" __global__ __aicore__ __vector__ void caxpy_strided_scalar(
 #endif
 }
 
-void caxpy_strided_scalar_kernel_do(GM_ADDR x, GM_ADDR y, GM_ADDR tilingGm, uint32_t numBlocks, void* stream)
+aclError caxpy_strided_scalar_kernel_do(GM_ADDR x, GM_ADDR y, GM_ADDR tilingGm, uint32_t numBlocks, void* stream)
 {
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     caxpy_strided_scalar<<<numBlocks, nullptr, stream>>>((float*)x, (float*)y, (float*)tilingGm);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }

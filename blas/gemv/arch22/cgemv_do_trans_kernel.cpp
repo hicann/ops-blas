@@ -8,14 +8,14 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include "acl/acl.h"
 #include "kernel_operator.h"
 #include "ascblasCgemv_utils.h"
 
 extern "C" __global__ __aicore__ __vector__ void cgemv_do_trans(
-    __gm__ uint8_t *__restrict__ d_A, __gm__ uint8_t *__restrict__ d_x,
-    __gm__ uint8_t *__restrict__ d_y_in, __gm__ uint8_t *__restrict__ maskBuf_device,
-    __gm__ uint8_t *__restrict__ d_y, __gm__ uint8_t *__restrict__ workspace,
-    __gm__ uint8_t *__restrict__ tiling_para_gm)
+    __gm__ uint8_t* __restrict__ d_A, __gm__ uint8_t* __restrict__ d_x, __gm__ uint8_t* __restrict__ d_y_in,
+    __gm__ uint8_t* __restrict__ maskBuf_device, __gm__ uint8_t* __restrict__ d_y,
+    __gm__ uint8_t* __restrict__ workspace, __gm__ uint8_t* __restrict__ tiling_para_gm)
 {
 #if __DAV_C220_VEC__
     SetAtomicnone();
@@ -27,24 +27,24 @@ extern "C" __global__ __aicore__ __vector__ void cgemv_do_trans(
     AscendC::GlobalTensor<float> d_y_tensor;
     AscendC::GlobalTensor<uint32_t> maskBuf_device_tensor;
 
-    d_A_tensor.SetGlobalBuffer(reinterpret_cast<__gm__ float *>(d_A));
-    d_x_tensor.SetGlobalBuffer(reinterpret_cast<__gm__ float *>(d_x));
-    d_y_tensor.SetGlobalBuffer(reinterpret_cast<__gm__ float *>(d_y));
-    maskBuf_device_tensor.SetGlobalBuffer(reinterpret_cast<__gm__ uint32_t *>(maskBuf_device));
+    d_A_tensor.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(d_A));
+    d_x_tensor.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(d_x));
+    d_y_tensor.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(d_y));
+    maskBuf_device_tensor.SetGlobalBuffer(reinterpret_cast<__gm__ uint32_t*>(maskBuf_device));
 
-    auto tiling_buf = reinterpret_cast<__gm__ uint8_t *>(tiling_para_gm);
+    auto tiling_buf = reinterpret_cast<__gm__ uint8_t*>(tiling_para_gm);
 
-    int64_t _transA = (*(__gm__ int64_t *)((__gm__ uint8_t *)tiling_buf));
-    int64_t M = (*(__gm__ int64_t *)((__gm__ uint8_t *)tiling_buf + 8));
-    int64_t N = (*(__gm__ int64_t *)((__gm__ uint8_t *)tiling_buf + 16));
-    int64_t lda = (*(__gm__ int64_t *)((__gm__ uint8_t *)tiling_buf + 24));
-    int64_t incx = (*(__gm__ int64_t *)((__gm__ uint8_t *)tiling_buf + 32));
-    int64_t incy = (*(__gm__ int64_t *)((__gm__ uint8_t *)tiling_buf + 40));
-    int64_t sectionDim = (*(__gm__ int64_t *)((__gm__ uint8_t *)tiling_buf + 48));
-    float alpha_r = (*(__gm__ float *)((__gm__ uint8_t *)tiling_buf + 56));
-    float alpha_i = (*(__gm__ float *)((__gm__ uint8_t *)tiling_buf + 60));
-    float beta_r = (*(__gm__ float *)((__gm__ uint8_t *)tiling_buf + 64));
-    float beta_i = (*(__gm__ float *)((__gm__ uint8_t *)tiling_buf + 68));
+    int64_t _transA = (*(__gm__ int64_t*)((__gm__ uint8_t*)tiling_buf));
+    int64_t M = (*(__gm__ int64_t*)((__gm__ uint8_t*)tiling_buf + 8));
+    int64_t N = (*(__gm__ int64_t*)((__gm__ uint8_t*)tiling_buf + 16));
+    int64_t lda = (*(__gm__ int64_t*)((__gm__ uint8_t*)tiling_buf + 24));
+    int64_t incx = (*(__gm__ int64_t*)((__gm__ uint8_t*)tiling_buf + 32));
+    int64_t incy = (*(__gm__ int64_t*)((__gm__ uint8_t*)tiling_buf + 40));
+    int64_t sectionDim = (*(__gm__ int64_t*)((__gm__ uint8_t*)tiling_buf + 48));
+    float alpha_r = (*(__gm__ float*)((__gm__ uint8_t*)tiling_buf + 56));
+    float alpha_i = (*(__gm__ float*)((__gm__ uint8_t*)tiling_buf + 60));
+    float beta_r = (*(__gm__ float*)((__gm__ uint8_t*)tiling_buf + 64));
+    float beta_i = (*(__gm__ float*)((__gm__ uint8_t*)tiling_buf + 68));
 
     PIPE_BARRIER(ALL);
 
@@ -151,8 +151,7 @@ extern "C" __global__ __aicore__ __vector__ void cgemv_do_trans(
 
             if (conjugateA) {
                 muls_v<ArchType::ASCEND_V220, float>(
-                    Abase_i, Abase_i, -1.0f,
-                    MAXALIGN_WITH(szHorz_real_pad * szVert_real, VEC_MIN_SIZE) / VEC_MIN_SIZE,
+                    Abase_i, Abase_i, -1.0f, MAXALIGN_WITH(szHorz_real_pad * szVert_real, VEC_MIN_SIZE) / VEC_MIN_SIZE,
                     1, 1, 8, 8);
                 PIPE_BARRIER(V);
             }
@@ -166,13 +165,12 @@ extern "C" __global__ __aicore__ __vector__ void cgemv_do_trans(
                 WAIT_FLAG(S, V, EVENT_ID0);
             }
 
-            mulSComplex(Xbase_r, Xbase_i, tmpbuf_r, tmpbuf_i, MAXALIGN_WITH(szHorz_real, BLOCK_SIZE) / BLOCK_SIZE, alpha);
+            mulSComplex(
+                Xbase_r, Xbase_i, tmpbuf_r, tmpbuf_i, MAXALIGN_WITH(szHorz_real, BLOCK_SIZE) / BLOCK_SIZE, alpha);
             PIPE_BARRIER(V);
 
             muls_v<ArchType::ASCEND_V220, float>(
-                negXbase_i,
-                Xbase_i,
-                -1, MAXALIGN_WITH(szHorz_real, VEC_MIN_SIZE) / VEC_MIN_SIZE, 1, 1, 8, 8);
+                negXbase_i, Xbase_i, -1, MAXALIGN_WITH(szHorz_real, VEC_MIN_SIZE) / VEC_MIN_SIZE, 1, 1, 8, 8);
             PIPE_BARRIER(V);
 
             SET_FLAG(V, MTE2, EVENT_ID0);
@@ -191,52 +189,30 @@ extern "C" __global__ __aicore__ __vector__ void cgemv_do_trans(
 
                 if (idxSlide == 0) {
                     mul_v<ArchType::ASCEND_V220, float>(
-                        tmpbuf_r,
-                        Xbase_r,
-                        Abase_r,
-                        szVert_real,
-                        1,
-                        1,
-                        1,
-                        8,
-                        0,
-                        szHorz_real_pad / BLOCK_SIZE);
+                        tmpbuf_r, Xbase_r, Abase_r, szVert_real, 1, 1, 1, 8, 0, szHorz_real_pad / BLOCK_SIZE);
 
                     mul_v<ArchType::ASCEND_V220, float>(
-                        tmpbuf_i,
-                        Xbase_r,
-                        Abase_i,
-                        szVert_real,
-                        1,
-                        1,
-                        1,
-                        8,
-                        0,
-                        szHorz_real_pad / BLOCK_SIZE);
+                        tmpbuf_i, Xbase_r, Abase_i, szVert_real, 1, 1, 1, 8, 0, szHorz_real_pad / BLOCK_SIZE);
                 } else {
                     vmla(
-                    (__ubuf__ float*)tmpbuf_r.GetPhyAddr(),
-                    (__ubuf__ float*)Xbase_r[slide_offset].GetPhyAddr(),
-                    (__ubuf__ float*)Abase_r[slide_offset].GetPhyAddr(), szVert_real, 1, 1, 1, 8, 0,
-                    szHorz_real_pad / BLOCK_SIZE);
+                        (__ubuf__ float*)tmpbuf_r.GetPhyAddr(), (__ubuf__ float*)Xbase_r[slide_offset].GetPhyAddr(),
+                        (__ubuf__ float*)Abase_r[slide_offset].GetPhyAddr(), szVert_real, 1, 1, 1, 8, 0,
+                        szHorz_real_pad / BLOCK_SIZE);
 
                     vmla(
-                    (__ubuf__ float*)tmpbuf_i.GetPhyAddr(),
-                    (__ubuf__ float*)Xbase_r[slide_offset].GetPhyAddr(),
-                    (__ubuf__ float*)Abase_i[slide_offset].GetPhyAddr(), szVert_real, 1, 1, 1, 8, 0,
-                    szHorz_real_pad / BLOCK_SIZE);
+                        (__ubuf__ float*)tmpbuf_i.GetPhyAddr(), (__ubuf__ float*)Xbase_r[slide_offset].GetPhyAddr(),
+                        (__ubuf__ float*)Abase_i[slide_offset].GetPhyAddr(), szVert_real, 1, 1, 1, 8, 0,
+                        szHorz_real_pad / BLOCK_SIZE);
                 }
                 PIPE_BARRIER(V);
 
                 vmla(
-                    (__ubuf__ float*)tmpbuf_r.GetPhyAddr(),
-                    (__ubuf__ float*)negXbase_i[slide_offset].GetPhyAddr(),
+                    (__ubuf__ float*)tmpbuf_r.GetPhyAddr(), (__ubuf__ float*)negXbase_i[slide_offset].GetPhyAddr(),
                     (__ubuf__ float*)Abase_i[slide_offset].GetPhyAddr(), szVert_real, 1, 1, 1, 8, 0,
                     szHorz_real_pad / BLOCK_SIZE);
 
                 vmla(
-                    (__ubuf__ float*)tmpbuf_i.GetPhyAddr(),
-                    (__ubuf__ float*)Xbase_i[slide_offset].GetPhyAddr(),
+                    (__ubuf__ float*)tmpbuf_i.GetPhyAddr(), (__ubuf__ float*)Xbase_i[slide_offset].GetPhyAddr(),
                     (__ubuf__ float*)Abase_r[slide_offset].GetPhyAddr(), szVert_real, 1, 1, 1, 8, 0,
                     szHorz_real_pad / BLOCK_SIZE);
                 PIPE_BARRIER(V);
@@ -247,20 +223,8 @@ extern "C" __global__ __aicore__ __vector__ void cgemv_do_trans(
                 AscendC::SetVectorMask<float>((uint64_t)0, (uint64_t)-1);
             }
 
-            cadd_v<ArchType::ASCEND_V220, float>(
-                tmpbuf_r,
-                tmpbuf_r,
-                szVert_real,
-                1,
-                1,
-                8);
-            cadd_v<ArchType::ASCEND_V220, float>(
-                tmpbuf_i,
-                tmpbuf_i,
-                szVert_real,
-                1,
-                1,
-                8);
+            cadd_v<ArchType::ASCEND_V220, float>(tmpbuf_r, tmpbuf_r, szVert_real, 1, 1, 8);
+            cadd_v<ArchType::ASCEND_V220, float>(tmpbuf_i, tmpbuf_i, szVert_real, 1, 1, 8);
             PIPE_BARRIER(V);
 
             AscendC::SetMaskNorm();
@@ -269,17 +233,7 @@ extern "C" __global__ __aicore__ __vector__ void cgemv_do_trans(
             AscendC::SetMaskCount();
             AscendC::SetVectorMask<float>((uint64_t)0, (uint64_t)szVert_real);
 
-            add_v<ArchType::ASCEND_V220, float>(
-                Ybase_r,
-                Ybase_r,
-                tmpbuf_r,
-                1,
-                1,
-                1,
-                1,
-                8,
-                8,
-                8);
+            add_v<ArchType::ASCEND_V220, float>(Ybase_r, Ybase_r, tmpbuf_r, 1, 1, 1, 1, 8, 8, 8);
 
             add_v<ArchType::ASCEND_V220, float>(Ybase_i, Ybase_i, tmpbuf_i, 1, 1, 1, 1, 8, 8, 8);
 
@@ -289,9 +243,7 @@ extern "C" __global__ __aicore__ __vector__ void cgemv_do_trans(
         WAIT_FLAG(V, MTE2, EVENT_ID0);
 
         gm_to_ub_align<ArchType::ASCEND_V220, uint32_t>(
-            maskBuf,
-            maskBuf_device_tensor,
-            0, 1, MAXALIGN_WITH(szVert_real * 2 * sizeof(uint32_t), 256), 0, 0, 0, 0);
+            maskBuf, maskBuf_device_tensor, 0, 1, MAXALIGN_WITH(szVert_real * 2 * sizeof(uint32_t), 256), 0, 0, 0, 0);
         if (incy == 1) {
             SET_FLAG(MTE2, V, EVENT_ID0);
             WAIT_FLAG(MTE2, V, EVENT_ID0);
@@ -310,9 +262,12 @@ extern "C" __global__ __aicore__ __vector__ void cgemv_do_trans(
 #endif
 }
 
-void cgemv_do_trans_kernel_do(GM_ADDR d_A, GM_ADDR d_x, GM_ADDR d_y_in, GM_ADDR maskBuf, GM_ADDR d_y,
-                              GM_ADDR workSpace, GM_ADDR tilingGm,
-                              uint32_t numBlocks, void *stream)
+aclError cgemv_do_trans_kernel_do(
+    GM_ADDR d_A, GM_ADDR d_x, GM_ADDR d_y_in, GM_ADDR maskBuf, GM_ADDR d_y, GM_ADDR workSpace, GM_ADDR tilingGm,
+    uint32_t numBlocks, void* stream)
 {
+    // 发射前清线程级残留错误，保证返回值只上报本次发射自身的失败（issue #1181 先例）
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     cgemv_do_trans<<<numBlocks, nullptr, stream>>>(d_A, d_x, d_y_in, maskBuf, d_y, workSpace, tilingGm);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }

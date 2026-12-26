@@ -11,14 +11,16 @@
 #pragma once
 
 #include <cstdint>
+#include "acl/acl.h"
 
-void caxpy_kernel_do(
+// issue #1975: 发射包装统一返回本次发射状态（发射前清线程级残留错误），调用点校验。
+aclError caxpy_kernel_do(
     uint8_t* x, uint8_t* maskBuf, uint8_t* y, uint8_t* workSpace, uint8_t* tilingGm, uint32_t numBlocks, void* stream);
 
-void caxpy_strided_shared_kernel_do(
+aclError caxpy_strided_shared_kernel_do(
     uint8_t* x, uint8_t* maskBuf, uint8_t* y, uint8_t* workSpace, uint8_t* tilingGm, uint32_t numBlocks, void* stream);
 
-void caxpy_strided_disjoint_kernel_do(
+aclError caxpy_strided_disjoint_kernel_do(
     uint8_t* x, uint8_t* maskBuf, uint8_t* y, uint8_t* workSpace, uint8_t* tilingGm, uint32_t numBlocks, void* stream);
 
-void caxpy_strided_scalar_kernel_do(uint8_t* x, uint8_t* y, uint8_t* tilingGm, uint32_t numBlocks, void* stream);
+aclError caxpy_strided_scalar_kernel_do(uint8_t* x, uint8_t* y, uint8_t* tilingGm, uint32_t numBlocks, void* stream);

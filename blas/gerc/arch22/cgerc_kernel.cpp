@@ -8,6 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include "acl/acl.h"
 #include "kernel_operator.h"
 
 #include "cgerc_kernel_impl.h"
@@ -55,9 +56,12 @@ __global__ __aicore__ __vector__ void cgerc(
     AscendC::SetAtomicNone();
 }
 
-void cgerc_kernel_do(
+aclError cgerc_kernel_do(
     GM_ADDR d_x, GM_ADDR d_y, GM_ADDR d_offset, GM_ADDR d_A, GM_ADDR work_space, GM_ADDR tiling_gm, uint32_t num_blocks,
     void* stream)
 {
+    // 发射前清线程级残留错误，保证返回值只上报本次发射自身的失败（issue #1181 先例）
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     cgerc<<<num_blocks, nullptr, stream>>>(d_x, d_y, d_offset, d_A, work_space, tiling_gm);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }

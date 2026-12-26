@@ -21,7 +21,17 @@
 #include "common/helper/host_utils.h"
 #include "sger_tiling.h"
 
-void sger_kernel_do(const SgerTilingData& tiling, uint32_t numBlocks, void* stream);
+aclError sger_kernel_do(const SgerTilingData& tiling, uint32_t numBlocks, void* stream);
+
+// issue #1975: 发射状态透传（对齐 arch35 sger 口径），发射+校验收敛为独立小函数
+static aclblasStatus_t LaunchSgerKernel(const SgerTilingData& tiling, aclrtStream useStream)
+{
+    const aclError launchErr = sger_kernel_do(tiling, tiling.useCoreNum, useStream);
+    CHECK_RET(launchErr == ACL_SUCCESS,
+              LOG_PRINT("sger_kernel_do launch failed. ERROR: %d\n", static_cast<int>(launchErr));
+              return ACLBLAS_STATUS_EXECUTION_FAILED);
+    return ACLBLAS_STATUS_SUCCESS;
+}
 
 constexpr uint32_t BUFFER_NUM = 2;
 constexpr uint32_t QUEUE_NUM = 3;
@@ -128,7 +138,5 @@ aclblasStatus_t aclblasSger(
     tiling.x = reinterpret_cast<uint64_t>(x);
     tiling.y = reinterpret_cast<uint64_t>(y);
 
-    sger_kernel_do(tiling, tiling.useCoreNum, useStream);
-
-    return ACLBLAS_STATUS_SUCCESS;
+    return LaunchSgerKernel(tiling, useStream);
 }

@@ -18,10 +18,11 @@
 #include "common/helper/aclblas_handle_internal.h"
 #include "common/helper/host_utils.h"
 
-void cgemv_do_trans_kernel_do(
+// issue #1975: 发射包装统一返回本次发射状态（发射前清线程级残留错误），调用点校验。
+aclError cgemv_do_trans_kernel_do(
     uint8_t* d_A, uint8_t* d_x, uint8_t* d_y_in, uint8_t* maskBuf, uint8_t* d_y, uint8_t* workSpace, uint8_t* tilingGm,
     uint32_t numBlocks, void* stream);
-void cgemv_no_trans_kernel_do(
+aclError cgemv_no_trans_kernel_do(
     uint8_t* d_A, uint8_t* d_x, uint8_t* d_y_in, uint8_t* maskBuf, uint8_t* d_y, uint8_t* workSpace, uint8_t* tilingGm,
     uint32_t numBlocks, void* stream);
 
@@ -65,6 +66,31 @@ static uint32_t* CreateCgemvMask()
     }
 
     return maskData;
+}
+
+// issue #1975: 发射状态透传（对齐 arch22 saxpy 口径），发射+校验收敛为独立小函数
+static aclblasStatus_t LaunchCgemvKernel(
+    aclblasOperation_t trans, const aclblasComplex* A, const aclblasComplex* x, aclblasComplex* y, uint8_t* maskDevice,
+    uint8_t* workSpaceDevice, uint8_t* tilingDevice, uint32_t numBlocks, aclrtStream useStream)
+{
+    if (trans == ACLBLAS_OP_N) {
+        const aclError launchErr = cgemv_no_trans_kernel_do(
+            reinterpret_cast<uint8_t*>(const_cast<aclblasComplex*>(A)),
+            reinterpret_cast<uint8_t*>(const_cast<aclblasComplex*>(x)), reinterpret_cast<uint8_t*>(y), maskDevice,
+            reinterpret_cast<uint8_t*>(y), workSpaceDevice, tilingDevice, numBlocks, useStream);
+        CHECK_RET(launchErr == ACL_SUCCESS,
+                  LOG_PRINT("cgemv_no_trans_kernel_do launch failed. ERROR: %d\n", static_cast<int>(launchErr));
+                  return ACLBLAS_STATUS_EXECUTION_FAILED);
+    } else {
+        const aclError launchErr = cgemv_do_trans_kernel_do(
+            reinterpret_cast<uint8_t*>(const_cast<aclblasComplex*>(A)),
+            reinterpret_cast<uint8_t*>(const_cast<aclblasComplex*>(x)), reinterpret_cast<uint8_t*>(y), maskDevice,
+            reinterpret_cast<uint8_t*>(y), workSpaceDevice, tilingDevice, numBlocks, useStream);
+        CHECK_RET(launchErr == ACL_SUCCESS,
+                  LOG_PRINT("cgemv_do_trans_kernel_do launch failed. ERROR: %d\n", static_cast<int>(launchErr));
+                  return ACLBLAS_STATUS_EXECUTION_FAILED);
+    }
+    return ACLBLAS_STATUS_SUCCESS;
 }
 
 aclblasStatus_t aclblasCgemv(
@@ -179,17 +205,10 @@ aclblasStatus_t aclblasCgemv(
     CHECK_RET(aclRet == ACL_SUCCESS, LOG_PRINT("aclrtMemcpy failed. ERROR: %d\n", aclRet); aclrtFree(tilingDevice);
               aclrtFree(workSpaceDevice); aclrtFree(maskDevice); delete[] mask; return ACLBLAS_STATUS_INTERNAL_ERROR);
 
-    if (trans == ACLBLAS_OP_N) {
-        cgemv_no_trans_kernel_do(
-            reinterpret_cast<uint8_t*>(const_cast<aclblasComplex*>(A)),
-            reinterpret_cast<uint8_t*>(const_cast<aclblasComplex*>(x)), reinterpret_cast<uint8_t*>(y), maskDevice,
-            reinterpret_cast<uint8_t*>(y), workSpaceDevice, tilingDevice, numBlocks, useStream);
-    } else {
-        cgemv_do_trans_kernel_do(
-            reinterpret_cast<uint8_t*>(const_cast<aclblasComplex*>(A)),
-            reinterpret_cast<uint8_t*>(const_cast<aclblasComplex*>(x)), reinterpret_cast<uint8_t*>(y), maskDevice,
-            reinterpret_cast<uint8_t*>(y), workSpaceDevice, tilingDevice, numBlocks, useStream);
-    }
+    const aclblasStatus_t launchRet =
+        LaunchCgemvKernel(trans, A, x, y, maskDevice, workSpaceDevice, tilingDevice, numBlocks, useStream);
+    CHECK_RET(launchRet == ACLBLAS_STATUS_SUCCESS, aclrtFree(tilingDevice); aclrtFree(workSpaceDevice);
+              aclrtFree(maskDevice); delete[] mask; return launchRet);
     aclRet = aclrtSynchronizeStream(useStream);
     CHECK_RET(aclRet == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", aclRet);
               aclrtFree(tilingDevice); aclrtFree(workSpaceDevice); aclrtFree(maskDevice); delete[] mask;

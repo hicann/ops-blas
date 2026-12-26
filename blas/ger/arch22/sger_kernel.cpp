@@ -378,7 +378,10 @@ __global__ __aicore__ void sger_kernel(const SgerTilingData tiling)
     kernel.Process();
 }
 
-void sger_kernel_do(const SgerTilingData& tiling, uint32_t numBlocks, void* stream)
+aclError sger_kernel_do(const SgerTilingData& tiling, uint32_t numBlocks, void* stream)
 {
+    // 发射前清线程级残留错误，保证返回值只上报本次发射自身的失败（issue #1181 先例）
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     sger_kernel<<<numBlocks, nullptr, stream>>>(tiling);
+    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 }
