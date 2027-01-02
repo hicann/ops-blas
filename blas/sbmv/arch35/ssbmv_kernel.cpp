@@ -33,6 +33,15 @@ __simt_vf__ __aicore__ LAUNCH_BOUND(SIMT_MAX_THREAD_NUM) inline void SsbmvGm(
 {
     // Grid-stride loop: each thread handles rows {tid, tid+step, tid+2*step, ...}
     for (uint32_t row = blockIdx.x * blockDim.x + threadIdx.x; row < n; row += gridDim.x * blockDim.x) {
+        // y access with stride, then write back
+        int64_t yIdx = (incy >= 0) ? (row * incy) : ((n - 1 - row) * (-incy));
+        if (alpha == 0.0f) {
+            // alpha is zero: A and x are not read, so NaN/Inf entries in them
+            // cannot contaminate y. y = beta * y, or 0 when beta is also zero.
+            yGm[yIdx] = (beta == 0.0f) ? 0.0f : beta * yGm[yIdx];
+            continue;
+        }
+
         float acc = 0.0f;
 
         // Column range limited by band width k
@@ -61,9 +70,13 @@ __simt_vf__ __aicore__ LAUNCH_BOUND(SIMT_MAX_THREAD_NUM) inline void SsbmvGm(
             acc += aGm[gmIdx] * xVal;
         }
 
-        // y access with stride, then write back
-        int64_t yIdx = (incy >= 0) ? (row * incy) : ((n - 1 - row) * (-incy));
-        yGm[yIdx] = alpha * acc + beta * yGm[yIdx];
+        if (beta == 0.0f) {
+            // Avoid reading an irrelevant y value when beta is zero. In particular,
+            // 0 * NaN must not contaminate an otherwise finite result.
+            yGm[yIdx] = alpha * acc;
+        } else {
+            yGm[yIdx] = alpha * acc + beta * yGm[yIdx];
+        }
     }
 }
 
@@ -80,14 +93,26 @@ __simt_vf__ __aicore__ LAUNCH_BOUND(SIMT_MAX_THREAD_NUM) inline void SsbmvUb(
 
     // Phase 1 — cooperative load: threads jointly copy x[ xBase .. xBase+xLen )
     // from global memory into shared UB. Each thread loads a strided subset.
-    for (uint32_t i = threadIdx.x; i < xLen; i += blockDim.x)
-        xUb[i] = xGm[static_cast<uint32_t>(xBase) + i];
-    asc_syncthreads(); // ensure all writes to xUb are visible
+    // Skipped entirely when alpha is zero: x must not be read, so NaN/Inf
+    // entries in it cannot reach y through the accumulation.
+    if (alpha != 0.0f) {
+        for (uint32_t i = threadIdx.x; i < xLen; i += blockDim.x)
+            xUb[i] = xGm[static_cast<uint32_t>(xBase) + i];
+        asc_syncthreads(); // ensure all writes to xUb are visible
+    }
 
     // Phase 2 — compute: each thread handles its assigned rows.
     // Row range [rowStart, rowEnd) is contiguous within this block,
     // so x values are spatially local (good for __ubuf__ hit rate).
     for (uint32_t row = rowStart + threadIdx.x; row < rowEnd; row += blockDim.x) {
+        int64_t yIdx = (incy >= 0) ? (row * incy) : ((n - 1 - row) * (-incy));
+        if (alpha == 0.0f) {
+            // alpha is zero: A is not read either. y = beta * y, or 0 when
+            // beta is also zero.
+            yGm[yIdx] = (beta == 0.0f) ? 0.0f : beta * yGm[yIdx];
+            continue;
+        }
+
         float acc = 0.0f;
 
         uint32_t colStart = (row >= k) ? (row - k) : 0;
@@ -112,8 +137,13 @@ __simt_vf__ __aicore__ LAUNCH_BOUND(SIMT_MAX_THREAD_NUM) inline void SsbmvUb(
             acc += aGm[gmIdx] * xUb[col - xBase];
         }
 
-        int64_t yIdx = (incy >= 0) ? (row * incy) : ((n - 1 - row) * (-incy));
-        yGm[yIdx] = alpha * acc + beta * yGm[yIdx];
+        if (beta == 0.0f) {
+            // Avoid reading an irrelevant y value when beta is zero. In particular,
+            // 0 * NaN must not contaminate an otherwise finite result.
+            yGm[yIdx] = alpha * acc;
+        } else {
+            yGm[yIdx] = alpha * acc + beta * yGm[yIdx];
+        }
     }
 }
 
